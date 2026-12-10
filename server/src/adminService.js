@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PRODUCTS } from './dialogue.js';
 import { nationalMobile, maskPhone, toE164 } from './phone.js';
+import { parseConsentTime, formatBeijing } from './time.js';
 import { phoneHmac, sealPhone, openPhone, isPlainPhone, keyFingerprint } from './phoneVault.js';
 import { databaseFile, tightenDbPermissions } from './db.js';
 import { encryptJson, decryptJson, verifyPassword, hashPassword, passwordIsStrong } from './secrets.js';
@@ -247,9 +248,7 @@ export function requireConsent(consent) {
   if (!consent || consent.granted !== true) throw httpError(400, 'NO_CONSENT', '没有同意记录，拒绝入库');
   if (!consent.source || String(consent.source).trim().length < 2) throw httpError(400, 'NO_CONSENT', '同意来源不能为空');
   if (!consent.evidence || String(consent.evidence).trim().length < 4) throw httpError(400, 'NO_CONSENT', '要留下可核对的同意依据');
-  const at = Date.parse(consent.grantedAt || '');
-  if (!Number.isFinite(at) || at > Date.now() + 60_000) throw httpError(400, 'NO_CONSENT', '同意时间不正确');
-  return { source: String(consent.source).trim(), evidence: String(consent.evidence).trim(), grantedAt: new Date(at).toISOString() };
+  return { source: String(consent.source).trim(), evidence: String(consent.evidence).trim(), grantedAt: parseConsentTime(consent.grantedAt) };
 }
 
 export function importContacts(db, rows, key) {
@@ -286,7 +285,7 @@ export function exportContactsCsv(db, key) {
   const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_at FROM contacts ORDER BY created_at').all();
   const lines = ['姓名,公司,手机号,产品,同意来源,同意时间'];
   for (const row of rows) {
-    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_at].map(csvCell).join(','));
+    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, formatBeijing(row.consent_at)].map(csvCell).join(','));
   }
   return lines.join('\n');
 }

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { nationalMobile, toE164, maskPhone } from './phone.js';
+import { parseConsentTime } from './time.js';
 import { PRODUCTS, linesFromClassicDetail, readClassicCallbackItem, gradeCustomerLines } from './dialogue.js';
 import { createStore, publicCall } from './store.js';
 import { runMediaConversation, createMockSession, createScriptAsr, createMockTts } from './pipeline.js';
@@ -49,14 +50,11 @@ function requireConsent(consent) {
   if (!consent || consent.granted !== true) throw httpError(400, 'NO_CONSENT', '没有同意记录，拒绝拨号');
   if (!consent.source || String(consent.source).trim().length < 2) throw httpError(400, 'NO_CONSENT', '同意来源不能为空');
   if (!consent.evidence || String(consent.evidence).trim().length < 4) throw httpError(400, 'NO_CONSENT', '要留下可核对的同意依据');
-  const at = Date.parse(consent.grantedAt || '');
-  if (!Number.isFinite(at)) throw httpError(400, 'NO_CONSENT', 'grantedAt 必须是时间');
-  if (at > Date.now() + 60_000) throw httpError(400, 'NO_CONSENT', '同意时间不能是未来');
   return {
     granted: true,
     source: String(consent.source).trim(),
     evidence: String(consent.evidence).trim(),
-    grantedAt: new Date(at).toISOString()
+    grantedAt: parseConsentTime(consent.grantedAt)
   };
 }
 

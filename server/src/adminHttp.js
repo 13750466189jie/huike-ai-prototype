@@ -60,21 +60,6 @@ function clientIp(req) {
   return req.socket?.remoteAddress || 'unknown';
 }
 
-function prototypeAsset(pathname) {
-  const map = {
-    '/prototype/': 'index.html',
-    '/prototype/index.html': 'index.html',
-    '/prototype/app.css': 'app.css',
-    '/prototype/app.js': 'app.js',
-    '/prototype/data.js': 'data.js',
-    '/prototype/doc.js': 'doc.js'
-  };
-  const name = map[pathname];
-  if (!name) return null;
-  const ext = name.slice(name.lastIndexOf('.'));
-  return { path: fileURLToPath(new URL(`../../${name}`, import.meta.url)), ext };
-}
-
 export async function handleAdmin(req, res, ctx) {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/') {
@@ -85,12 +70,6 @@ export async function handleAdmin(req, res, ctx) {
   if (url.pathname === '/admin') {
     res.writeHead(302, { Location: '/admin/' });
     res.end();
-    return true;
-  }
-  const proto = prototypeAsset(url.pathname);
-  if (proto) {
-    res.writeHead(200, { 'Content-Type': types[proto.ext] || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(readFileSync(proto.path));
     return true;
   }
   if (files[url.pathname]) {

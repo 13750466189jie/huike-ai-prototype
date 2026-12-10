@@ -25,12 +25,29 @@ function speaker(role) {
   return '客户';
 }
 
+function beijingParts(date) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return { year: get('year'), month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute') };
+}
+
 function beijing(iso) {
   if (!iso) return '';
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return String(iso);
-  const text = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
-  return `${text} 北京时间`;
+  if (Number.isNaN(date.getTime())) return '';
+  const p = beijingParts(date);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} 北京时间`;
+}
+
+function nowBeijingInput() {
+  const p = beijingParts(new Date());
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+function beijingLocalToIso(value) {
+  const match = String(value || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!match) return '';
+  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]) - 8, Number(match[5]))).toISOString();
 }
 
 async function api(path, options = {}) {
@@ -121,7 +138,7 @@ function render() {
     const head = g === group ? '' : `<div class="ng">${g}</div>`;
     group = g;
     return `${head}<a href="#/${key}" class="${key === id ? 'on' : ''}">${name}</a>`;
-  }).join('') + '<div class="ng">文档</div><a href="/prototype/#/doc" target="_blank" rel="noopener">产品方案</a>';
+  }).join('');
   const current = NAV.find((item) => item[1] === id);
   const allowed = current && current[3].includes(me.role);
   $('#crumb').innerHTML = `<span class="crumb-wide">趣获客 AI / </span><b>${allowed ? current[2] : '数据看板'}</b>`;
@@ -153,23 +170,45 @@ async function contacts() {
   page('名单导入', '没有同意来源、依据和同意时间的号码不会入库。', `
     <div class="card"><h3>导入</h3>
       <div class="grid g2">
-        <div class="fi"><label>姓名</label><input id="c-name" value="王总"></div>
-        <div class="fi"><label>公司</label><input id="c-co" value="清远山水乐园"></div>
+        <div class="fi"><label>姓名</label><input id="c-name" placeholder="例如王总"></div>
+        <div class="fi"><label>公司</label><input id="c-co" placeholder="例如清远山水乐园"></div>
         <div class="fi"><label>手机号</label><input id="c-phone" placeholder="11位大陆手机号"></div>
         <div class="fi"><label>产品</label><select id="c-prod"><option>票务系统</option><option>电商商城</option><option>多业态系统</option><option>软件定制开发</option></select></div>
-        <div class="fi"><label>同意来源</label><input id="c-src" value="表单留资"></div>
-        <div class="fi"><label>同意时间</label><input id="c-at" value="2026-12-01T02:00:00.000Z"></div>
+        <div class="fi"><label>同意来源</label><select id="c-src"><option value="">请选择</option><option>表单留资</option><option>活动报名</option><option>老客户</option><option>客户主动咨询</option><option value="其他">其他</option></select><input id="c-src-other" placeholder="填写其他来源" hidden></div>
+        <div class="fi"><label>同意时间（北京时间）</label><input id="c-at" type="datetime-local"></div>
       </div>
-      <div class="fi"><label>同意依据</label><input id="c-ev" value="表单勾选同意电话联系"></div>
+      <div class="fi"><label>同意依据</label><input id="c-ev" placeholder="例如表单勾选同意电话联系"></div>
+      <div class="fi"><label>批量导入 CSV</label><input id="c-file" type="file" accept=".csv,text/csv"><p class="small muted">表头：姓名,公司,手机号,产品,同意来源,同意依据,同意时间。同意时间可写 2026-12-01 10:00（北京时间）或 ISO。</p></div>
       <button class="btn pr" id="c-add" type="button">写入名单</button>
+      <button class="btn" id="c-csv" type="button">导入 CSV</button>
       <button class="btn" id="c-export" type="button">导出明文号码</button>
       <p id="c-msg" class="small muted"></p>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
       ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(beijing(row.consentAt))}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
     </table></div>`);
+  const clock = nowBeijingInput();
+  $('#c-at').value = clock;
+  $('#c-at').max = clock;
+  $('#c-src').onchange = () => { $('#c-src-other').hidden = $('#c-src').value !== '其他'; };
   $('#c-add').onclick = async () => {
-    const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source: $('#c-src').value, evidence: $('#c-ev').value, grantedAt: $('#c-at').value } }] } });
+    const rawTime = $('#c-at').value;
+    if (!rawTime) { $('#c-msg').textContent = '同意时间不能为空'; return; }
+    const grantedAt = beijingLocalToIso(rawTime);
+    if (!grantedAt || Date.parse(grantedAt) > Date.now()) { $('#c-msg').textContent = '同意时间不能晚于当前时间'; return; }
+    const source = $('#c-src').value === '其他' ? $('#c-src-other').value.trim() : $('#c-src').value;
+    const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source, evidence: $('#c-ev').value, grantedAt } }] } });
+    $('#c-msg').textContent = `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`;
+    if (result.rejected.length) $('#c-msg').textContent += `：${result.rejected[0].reason}`;
+    setTimeout(contacts, 400);
+  };
+  $('#c-csv').onclick = async () => {
+    const file = $('#c-file').files && $('#c-file').files[0];
+    if (!file) { $('#c-msg').textContent = '请先选择 CSV 文件'; return; }
+    const text = await file.text();
+    const rows = csvContacts(text);
+    if (!rows.length) { $('#c-msg').textContent = 'CSV 没有可导入的数据行'; return; }
+    const result = await api('/api/admin/contacts', { method: 'POST', body: { rows } });
     $('#c-msg').textContent = `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`;
     if (result.rejected.length) $('#c-msg').textContent += `：${result.rejected[0].reason}`;
     setTimeout(contacts, 400);
@@ -191,11 +230,55 @@ async function contacts() {
   };
 }
 
+function csvContacts(text) {
+  const table = parseCsv(text);
+  if (!table.length) return [];
+  const header = table[0].map((cell) => cell.trim());
+  const index = (name) => header.indexOf(name);
+  const name = index('姓名');
+  const company = index('公司');
+  const phone = index('手机号');
+  const product = index('产品');
+  const source = index('同意来源');
+  const evidence = index('同意依据');
+  const at = index('同意时间');
+  if ([name, phone, product, source, evidence, at].some((n) => n < 0)) return [];
+  return table.slice(1).filter((row) => row.some((cell) => cell.trim())).map((row) => ({
+    name: row[name] || '',
+    company: company >= 0 ? (row[company] || '') : '',
+    phone: row[phone] || '',
+    product: row[product] || '',
+    consent: { granted: true, source: row[source] || '', evidence: row[evidence] || '', grantedAt: row[at] || '' }
+  }));
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  const source = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') { cell += '"'; i += 1; }
+        else quoted = false;
+      } else cell += char;
+    } else if (char === '"') quoted = true;
+    else if (char === ',') { row.push(cell); cell = ''; }
+    else if (char === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (char !== '\r') cell += char;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((item) => item.some((value) => String(value).trim()));
+}
+
 async function tasks() {
   const [list, people] = await Promise.all([api('/api/admin/tasks'), api('/api/admin/contacts')]);
   page('外呼任务', '演练线路在服务器上跑话术并打分。其他线路在真实拨号关闭时只挂起，不发请求。', `
     <div class="card"><div class="grid g4">
-      <div class="fi"><label>任务名</label><input id="t-name" value="票务邀约演练"></div>
+      <div class="fi"><label>任务名</label><input id="t-name" placeholder="例如票务邀约演练"></div>
       <div class="fi"><label>产品</label><select id="t-prod"><option>票务系统</option><option>电商商城</option><option>多业态系统</option><option>软件定制开发</option></select></div>
       <div class="fi"><label>线路</label><select id="t-line"><option value="drill">本地演练</option><option value="yunfu">云蝠新平台</option><option value="yunfu-task">云蝠旧版任务</option><option value="freeswitch">FreeSWITCH</option><option value="aliyun">阿里云智能外呼</option></select></div>
       <div class="fi"><label>并发</label><input id="t-con" value="2"></div>
@@ -269,7 +352,7 @@ async function leads() {
   const canAssign = me.role !== 'agent';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
     <div class="card"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
@@ -420,10 +503,10 @@ async function market() {
   page('线索售卖 / 代理', '按条标价和代理分佣存在本机。这里不收款、不打款。', `
     <div class="grid g2">
       <div class="card"><h3>线索商品</h3><table><tr><th>名称</th><th>等级</th><th>单价</th><th>规则</th></tr>${data.skus.map((sku) => `<tr><td>${esc(sku.name)}</td><td>${esc(sku.grade)}</td><td>¥${sku.price_yuan}</td><td class="small">${esc(sku.rule)}</td></tr>`).join('')}</table>
-        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="sku-name" value="商城 B 级"></div><div class="fi"><label>等级</label><select id="sku-grade"><option>B</option><option>A</option><option>C</option></select></div><div class="fi"><label>单价（元）</label><input id="sku-price" value="45"></div></div>
+        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="sku-name" placeholder="例如商城 B 级"></div><div class="fi"><label>等级</label><select id="sku-grade"><option>B</option><option>A</option><option>C</option></select></div><div class="fi"><label>单价（元）</label><input id="sku-price" placeholder="例如 45"></div></div>
         <button class="btn pr" id="sku-add" type="button">添加商品</button></div>
       <div class="card"><h3>代理</h3><table><tr><th>名称</th><th>分佣</th><th>状态</th></tr>${data.agents.map((agent) => `<tr><td>${esc(agent.name)}</td><td>${agent.rate_percent}%</td><td>${esc(agent.status)}</td></tr>`).join('')}</table>
-        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="ag-name" placeholder="渠道名"></div><div class="fi"><label>分佣 %</label><input id="ag-rate" value="15"></div></div>
+        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="ag-name" placeholder="渠道名"></div><div class="fi"><label>分佣 %</label><input id="ag-rate" placeholder="例如 15"></div></div>
         <button class="btn" id="ag-add" type="button">添加代理</button></div>
     </div>`);
   $('#sku-add').onclick = async () => { await api('/api/admin/skus', { method: 'POST', body: { name: $('#sku-name').value, grade: $('#sku-grade').value, priceYuan: Number($('#sku-price').value), rule: '后台新增' } }); market(); };

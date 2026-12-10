@@ -81,6 +81,49 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     assert.ok(note.width >= 240);
     const scroll = await wide.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(scroll <= 1280 + 2);
+    const navText = await wide.locator('#nav').innerText();
+    assert.equal(navText.includes('产品方案'), false);
+    assert.equal(navText.includes('文档'), false);
+    const hrefs = await wide.locator('#nav a').evaluateAll((els) => els.map((el) => el.getAttribute('href')));
+    assert.ok(hrefs.length >= 10);
+    for (const href of hrefs) {
+      assert.equal(href.startsWith('#/'), true, href);
+      await wide.click(`#nav a[href="${href}"]`);
+      await wide.waitForSelector('#view h1');
+      const text = await wide.locator('#view').innerText();
+      assert.equal(/404|NOT_FOUND|请求失败/.test(text), false, href);
+    }
+    assert.equal((await wide.request.get(`${base}/prototype/`)).status(), 404);
+    await wide.evaluate(async () => {
+      const headers = { 'Content-Type': 'application/json', 'X-Huike-Request': '1' };
+      await fetch('/api/admin/contacts', { method: 'POST', headers, body: JSON.stringify({ rows: [{ name: '陈总', company: '趣买票', phone: '13800138008', product: '票务系统', consent: { granted: true, source: '表单留资', evidence: '表单勾选同意电话联系', grantedAt: '2026-12-01 10:00' } }] }) });
+      const task = await (await fetch('/api/admin/tasks', { method: 'POST', headers, body: JSON.stringify({ name: '截图', product: '票务系统', provider: 'drill', concurrency: 1, windowStart: '00:00', windowEnd: '23:59' }) })).json();
+      await fetch(`/api/admin/tasks/${task.task.id}/start`, { method: 'POST', headers });
+    });
+    await wide.goto(`${base}/admin/#/contacts`, { waitUntil: 'networkidle' });
+    await wide.waitForSelector('#c-at');
+    const form = await wide.evaluate(() => ({
+      name: document.querySelector('#c-name').value,
+      company: document.querySelector('#c-co').value,
+      evidence: document.querySelector('#c-ev').value,
+      type: document.querySelector('#c-at').type,
+      source: document.querySelector('#c-src').tagName
+    }));
+    assert.equal(form.name, '');
+    assert.equal(form.company, '');
+    assert.equal(form.evidence, '');
+    assert.equal(form.type, 'datetime-local');
+    assert.equal(form.source, 'SELECT');
+    await wide.waitForFunction(() => document.body.innerText.includes('2026-12-01 10:00 北京时间'));
+    assert.equal(/T\d{2}:\d{2}|Z/.test(await wide.locator('#view').innerText()), false);
+    const shotDir = process.env.HUIKE_SCREENSHOT_DIR || tmpdir();
+    mkdirSync(shotDir, { recursive: true });
+    await wide.locator('#view table').scrollIntoViewIfNeeded();
+    await wide.screenshot({ path: join(shotDir, 'contacts-import.png'), fullPage: true });
+    await wide.goto(`${base}/admin/#/calls`, { waitUntil: 'networkidle' });
+    await wide.waitForSelector('#view h1');
+    assert.match(await wide.locator('#view').innerText(), /\d{4}-\d{2}-\d{2} \d{2}:\d{2} 北京时间/);
+    await wide.screenshot({ path: join(shotDir, 'calls-list.png'), fullPage: true });
     await wide.close();
   } finally {
     await browser.close();
