@@ -7,6 +7,10 @@ export function phoneHmac(phone, key) {
   return createHmac('sha256', key).update(String(phone)).digest('hex');
 }
 
+export function keyFingerprint(key) {
+  return createHmac('sha256', key).update('huike-phone-key-v1').digest('hex');
+}
+
 export function sealPhone(phone, key) {
   return encryptJson(String(phone), key);
 }

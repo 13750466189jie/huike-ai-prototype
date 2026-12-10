@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PRODUCTS } from './dialogue.js';
 import { nationalMobile, maskPhone, toE164 } from './phone.js';
-import { phoneHmac, sealPhone, openPhone, isPlainPhone } from './phoneVault.js';
+import { phoneHmac, sealPhone, openPhone, isPlainPhone, keyFingerprint } from './phoneVault.js';
+import { databaseFile, tightenDbPermissions } from './db.js';
 import { encryptJson, decryptJson, verifyPassword } from './secrets.js';
 import { INTEGRATIONS, integrationById, publicIntegration } from './integrations.js';
 import { runMediaConversation, createMockSession, createScriptAsr, createMockTts } from './pipeline.js';
@@ -401,11 +402,18 @@ export async function startTask(db, key, id, deps) {
     db.prepare(`UPDATE tasks SET status = 'scheduled', note = ? WHERE id = ?`).run(`当前不在外呼时段 ${row.window_start}-${row.window_end}（北京时间），没有拨号。`, id);
     return getTask(db, id);
   }
+  const blockedNow = releaseSuppressedPending(db, key, id);
+  const pending = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'pending'`).get(id).n;
+  if (!pending) {
+    const suppressed = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'suppressed'`).get(id).n;
+    const note = suppressed ? `待呼号码都已在拒呼名单（${suppressed} 个），没有拨号。` : '没有待呼号码。';
+    db.prepare(`UPDATE tasks SET status = 'done', note = ? WHERE id = ?`).run(note, id);
+    return getTask(db, id);
+  }
   if (row.provider === 'drill') {
     const ready = integrationRow(db, key, 'drill');
     if (!ready.enabled) throw httpError(409, 'DRILL_OFF', '本地演练线路未启用');
   }
-  const blockedNow = releaseSuppressedPending(db, key, id);
   const note = blockedNow ? `启动前又排除拒呼号码 ${blockedNow} 个。` : (row.note || '');
   db.prepare(`UPDATE tasks SET status = 'running', note = ? WHERE id = ?`).run(note, id);
   if (row.provider !== 'drill') {
@@ -836,22 +844,107 @@ function ensureCol(db, table, name, definition) {
 }
 
 /** 明文手机号迁成密文，并按手机号（不是产品）去重。可重复执行。 */
-export function prepareDatabase(db, key) {
+export function prepareDatabase(db, key, options = {}) {
+  db.exec('PRAGMA secure_delete = ON');
+  db.exec(`CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
   ensureCol(db, 'contacts', 'phone_hmac', 'phone_hmac TEXT');
   ensureCol(db, 'calls', 'phone_hmac', 'phone_hmac TEXT');
   ensureCol(db, 'leads', 'phone_hmac', 'phone_hmac TEXT');
   ensureCol(db, 'suppressions', 'phone_hmac', 'phone_hmac TEXT');
-  migrateStoredPhones(db, key, 'contacts', true);
-  migrateStoredPhones(db, key, 'calls', false);
-  migrateStoredPhones(db, key, 'leads', false);
-  migrateSuppressions(db, key);
+  const guard = assertEncryptionKey(db, key, options);
+  let rewrote = guard.reencrypted ? 1 : 0;
+  rewrote += migrateStoredPhones(db, key, 'contacts', true);
+  rewrote += migrateStoredPhones(db, key, 'calls', false);
+  rewrote += migrateStoredPhones(db, key, 'leads', false);
+  rewrote += migrateSuppressions(db, key);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS contacts_phone_hmac ON contacts(phone_hmac)');
   backfillSuppressions(db, key);
+  const vacuumed = db.prepare(`SELECT v FROM app_meta WHERE k = 'freelist_vacuum'`).get();
+  if (rewrote || !vacuumed) scrubFreedPages(db);
+  return { reencrypted: guard.reencrypted };
+}
+
+function scrubFreedPages(db) {
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  db.exec('VACUUM');
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  db.prepare(`INSERT INTO app_meta (k, v) VALUES ('freelist_vacuum', '1')
+    ON CONFLICT(k) DO UPDATE SET v = '1'`).run();
+  const file = databaseFile(db);
+  if (file && file !== ':memory:') tightenDbPermissions(file);
+}
+
+function assertEncryptionKey(db, key, options) {
+  const current = keyFingerprint(key);
+  const row = db.prepare(`SELECT v FROM app_meta WHERE k = 'encryption_key_fingerprint'`).get();
+  if (row?.v === current) return { reencrypted: false };
+  if (existingPayloadsOpen(db, key)) {
+    if (!row) {
+      db.prepare(`INSERT INTO app_meta (k, v) VALUES ('encryption_key_fingerprint', ?)`).run(current);
+      return { reencrypted: false };
+    }
+    throw keyMismatchError();
+  }
+  const previous = options.previousKey;
+  if (options.allowReencrypt && previous && existingPayloadsOpen(db, previous) && (!row || row.v === keyFingerprint(previous))) {
+    reencryptPayloads(db, previous, key);
+    db.prepare(`INSERT INTO app_meta (k, v) VALUES ('encryption_key_fingerprint', ?)
+      ON CONFLICT(k) DO UPDATE SET v = excluded.v`).run(current);
+    return { reencrypted: true };
+  }
+  throw keyMismatchError();
+}
+
+function existingPayloadsOpen(db, key) {
+  for (const table of ['contacts', 'calls', 'leads', 'suppressions']) {
+    const rows = db.prepare(`SELECT phone FROM ${table}`).all();
+    for (const row of rows) {
+      if (!row.phone || isPlainPhone(row.phone)) continue;
+      if (!isPlainPhone(openPhone(row.phone, key))) return false;
+    }
+  }
+  let secrets = [];
+  try {
+    secrets = db.prepare(`SELECT secrets_blob FROM integrations WHERE secrets_blob != ''`).all();
+  } catch {
+    secrets = [];
+  }
+  for (const row of secrets) {
+    try { decryptJson(row.secrets_blob, key); }
+    catch { return false; }
+  }
+  return true;
+}
+
+function reencryptPayloads(db, oldKey, newKey) {
+  for (const table of ['contacts', 'calls', 'leads']) {
+    for (const row of db.prepare(`SELECT id, phone FROM ${table}`).all()) {
+      const plain = openPhone(row.phone, oldKey);
+      if (!isPlainPhone(plain)) throw keyMismatchError();
+      db.prepare(`UPDATE ${table} SET phone = ?, phone_hmac = ? WHERE id = ?`).run(sealPhone(plain, newKey), phoneHmac(plain, newKey), row.id);
+    }
+  }
+  for (const row of db.prepare('SELECT rowid AS rid, phone FROM suppressions').all()) {
+    const plain = isPlainPhone(row.phone) ? row.phone : openPhone(row.phone, oldKey);
+    if (!isPlainPhone(plain)) throw keyMismatchError();
+    db.prepare('UPDATE suppressions SET phone = ?, phone_hmac = ? WHERE rowid = ?').run(sealPhone(plain, newKey), phoneHmac(plain, newKey), row.rid);
+  }
+  for (const row of db.prepare(`SELECT id, secrets_blob FROM integrations WHERE secrets_blob != ''`).all()) {
+    db.prepare('UPDATE integrations SET secrets_blob = ? WHERE id = ?').run(encryptJson(decryptJson(row.secrets_blob, oldKey), newKey), row.id);
+  }
+}
+
+function keyMismatchError() {
+  const err = new Error('CONFIG_ENCRYPTION_KEY 与库里的密钥指纹不一致。已拒绝启动，避免同一手机号被当成新号码、拒呼被绕过。请改回原来的密钥。若确要更换，先停服务，同时设置 PREVIOUS_CONFIG_ENCRYPTION_KEY 为旧密钥、REENCRYPT_CONFIRM=yes，启动一次完成重加密后再去掉这两项。');
+  err.code = 'KEY_MISMATCH';
+  err.status = 500;
+  return err;
 }
 
 function migrateStoredPhones(db, key, table, dedupe) {
   const rows = db.prepare(`SELECT id, phone, phone_hmac, created_at FROM ${table} ORDER BY created_at`).all();
   const seen = new Map();
+  let changed = 0;
   for (const row of rows) {
     const plain = openPhone(row.phone, key);
     if (!isPlainPhone(plain)) continue;
@@ -860,30 +953,37 @@ function migrateStoredPhones(db, key, table, dedupe) {
       db.prepare('UPDATE task_items SET contact_id = ? WHERE contact_id = ?').run(seen.get(hmac), row.id);
       db.prepare('UPDATE leads SET contact_id = ? WHERE contact_id = ?').run(seen.get(hmac), row.id);
       db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(row.id);
+      changed += 1;
       continue;
     }
     seen.set(hmac, row.id);
     if (row.phone_hmac === hmac && !isPlainPhone(row.phone)) continue;
     db.prepare(`UPDATE ${table} SET phone = ?, phone_hmac = ? WHERE id = ?`).run(sealPhone(plain, key), hmac, row.id);
+    changed += 1;
   }
+  return changed;
 }
 
 function migrateSuppressions(db, key) {
   const rows = db.prepare('SELECT rowid AS rid, phone, phone_hmac FROM suppressions').all();
   const seen = new Set();
+  let changed = 0;
   for (const row of rows) {
     const plain = isPlainPhone(row.phone) ? row.phone : openPhone(row.phone, key);
     if (!isPlainPhone(plain)) continue;
     const hmac = phoneHmac(plain, key);
     if (seen.has(hmac)) {
       db.prepare('DELETE FROM suppressions WHERE rowid = ?').run(row.rid);
+      changed += 1;
       continue;
     }
     seen.add(hmac);
     if (row.phone_hmac === hmac && !isPlainPhone(row.phone)) continue;
     db.prepare('UPDATE suppressions SET phone = ?, phone_hmac = ? WHERE rowid = ?').run(sealPhone(plain, key), hmac, row.rid);
+    changed += 1;
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS suppressions_phone_hmac ON suppressions(phone_hmac)');
+  return changed;
 }
 
 export function backfillSuppressions(db, key) {

@@ -158,7 +158,7 @@ export async function handleAdmin(req, res, ctx) {
       sendJson(res, 200, svc.dashboard(ctx.db));
       return true;
     }
-    if (req.method === 'GET' && url.pathname === '/api/admin/contacts/export') {
+    if (req.method === 'POST' && url.pathname === '/api/admin/contacts/export') {
       const csv = svc.exportContactsCsv(ctx.db, ctx.key);
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="contacts.csv"' });
       res.end(csv);

@@ -21,7 +21,22 @@ const databasePath = env.databasePath || fileURLToPath(new URL('../data/huike.sq
 const keyMaterial = env.encryptionKey || localKey();
 const db = openDatabase(databasePath);
 const key = deriveKey(keyMaterial);
-prepareDatabase(db, key);
+let prepared;
+try {
+  prepared = prepareDatabase(db, key, {
+    previousKey: process.env.PREVIOUS_CONFIG_ENCRYPTION_KEY ? deriveKey(process.env.PREVIOUS_CONFIG_ENCRYPTION_KEY) : null,
+    allowReencrypt: process.env.REENCRYPT_CONFIRM === 'yes'
+  });
+} catch (err) {
+  if (err.code === 'KEY_MISMATCH') {
+    console.error(err.message);
+    process.exit(1);
+  }
+  throw err;
+}
+if (prepared?.reencrypted) {
+  console.log('已用新密钥重写手机号和平台密钥。请去掉 PREVIOUS_CONFIG_ENCRYPTION_KEY 和 REENCRYPT_CONFIRM 后再对外启动。');
+}
 ensureAdmin(db, env.adminUser, env.adminPassword);
 ensureSeeds(db);
 env.admin = {

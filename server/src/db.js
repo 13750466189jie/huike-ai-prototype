@@ -148,15 +148,23 @@ CREATE TABLE IF NOT EXISTS login_lockouts (
 );
 `;
 
+const databaseFiles = new WeakMap();
+
 export function openDatabase(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
+  databaseFiles.set(db, file);
+  db.exec('PRAGMA secure_delete = ON');
   db.exec(SCHEMA);
   ensureColumn(db, 'calls', 'recording_url', 'recording_url TEXT');
   ensureColumn(db, 'threads', 'handoff', 'handoff INTEGER NOT NULL DEFAULT 0');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
   tightenDbPermissions(file);
   return db;
+}
+
+export function databaseFile(db) {
+  return databaseFiles.get(db) || '';
 }
 
 export function tightenDbPermissions(file) {

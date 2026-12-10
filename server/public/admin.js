@@ -122,7 +122,7 @@ async function contacts() {
       </div>
       <div class="fi"><label>同意依据</label><input id="c-ev" value="表单勾选同意电话联系"></div>
       <button class="btn pr" id="c-add" type="button">写入名单</button>
-      <a class="btn" href="/api/admin/contacts/export">导出明文号码</a>
+      <button class="btn" id="c-export" type="button">导出明文号码</button>
       <p id="c-msg" class="small muted"></p>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
@@ -133,6 +133,21 @@ async function contacts() {
     $('#c-msg').textContent = `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`;
     if (result.rejected.length) $('#c-msg').textContent += `：${result.rejected[0].reason}`;
     setTimeout(contacts, 400);
+  };
+  $('#c-export').onclick = async () => {
+    const res = await fetch('/api/admin/contacts/export', { method: 'POST', credentials: 'same-origin', headers: { 'X-Huike-Request': '1' } });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      $('#c-msg').textContent = data.message || '导出失败';
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'contacts.csv';
+    link.click();
+    URL.revokeObjectURL(url);
   };
 }
 
