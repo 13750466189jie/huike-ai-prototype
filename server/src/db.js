@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { hashPassword, verifyPassword } from './secrets.js';
+import { hashPassword } from './secrets.js';
 import { INTEGRATIONS } from './integrations.js';
 import { scriptSeed } from './dialogue.js';
 
@@ -218,10 +218,9 @@ export function ensureAdmin(db, username, password, options = {}) {
     db.prepare(`INSERT OR IGNORE INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)`).run(id, name, hash, now);
     return id;
   }
-  const force = options.reset === true;
-  if (force || (!existing.password_local && !verifyPassword(password, existing.password_hash))) {
+  if (options.reset === true) {
     const hash = hashPassword(password);
-    db.prepare('UPDATE users SET password_hash = ?, password_local = 0, must_change_password = 0 WHERE id = ?').run(hash, existing.id);
+    db.prepare(`UPDATE users SET password_hash = ?, password_local = 0, must_change_password = 0, status = '启用', role = 'admin' WHERE id = ?`).run(hash, existing.id);
     db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hash, existing.id);
     db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(existing.id);
   }

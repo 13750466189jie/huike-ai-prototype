@@ -36,7 +36,7 @@ export function assertLoginAllowed(db, ip, username) {
   }
 }
 
-export function recordLoginFailure(db, ip, username) {
+export function recordLoginFailure(db, ip, username, action = '登录失败') {
   const key = loginKey(ip, username);
   const now = Date.now();
   const row = readLock(db, key);
@@ -45,6 +45,9 @@ export function recordLoginFailure(db, ip, username) {
   const lockedUntil = fails.length >= LOGIN_MAX ? now + LOGIN_LOCK_MS : 0;
   db.prepare(`INSERT INTO login_lockouts (lock_key, fails_json, locked_until) VALUES (?, ?, ?)
     ON CONFLICT(lock_key) DO UPDATE SET fails_json = excluded.fails_json, locked_until = excluded.locked_until`).run(key, JSON.stringify(fails), lockedUntil);
+  const where = `IP ${ip || 'unknown'}`;
+  audit(db, { username: String(username || '') }, action, where);
+  if (lockedUntil > now) audit(db, { username: String(username || '') }, '锁定', where);
   return lockedUntil > now;
 }
 
@@ -52,7 +55,8 @@ export function clearLoginFailures(db, ip, username) {
   db.prepare('DELETE FROM login_lockouts WHERE lock_key = ?').run(loginKey(ip, username));
 }
 
-export function login(db, username, password) {
+export function login(db, username, password, ip = 'unknown') {
+  assertLoginAllowed(db, ip, username);
   const admin = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
   if (!admin || admin.status !== '启用' || !verifyPassword(password, admin.password_hash)) {
     const err = new Error('账号或密码不正确');
@@ -90,14 +94,16 @@ export function sessionAdmin(db, token) {
 }
 
 export function changeOwnPassword(db, user, body, ip) {
+  assertLoginAllowed(db, ip, user.username);
   const next = String(body.newPassword || '');
   if (next !== String(body.confirm || '')) throw httpError(400, 'MISMATCH', '两次新密码不一致');
   if (!passwordIsStrong(next)) throw httpError(400, 'WEAK_PASSWORD', '新密码至少 10 位，并且同时包含字母和数字');
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   if (!row || !verifyPassword(String(body.oldPassword || ''), row.password_hash)) {
-    const locked = recordLoginFailure(db, ip, user.username);
+    const locked = recordLoginFailure(db, ip, user.username, '登录失败');
     throw httpError(locked ? 429 : 401, locked ? 'LOCKED' : 'BAD_LOGIN', locked ? '登录失败次数过多，请 15 分钟后再试' : '旧密码不正确');
   }
+  if (verifyPassword(next, row.password_hash)) throw httpError(400, 'SAME_PASSWORD', '新密码不能与当前密码相同');
   db.prepare('UPDATE users SET password_hash = ?, password_local = 1, must_change_password = 0 WHERE id = ?').run(hashPassword(next), user.id);
   db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(user.id);
   clearLoginFailures(db, ip, user.username);

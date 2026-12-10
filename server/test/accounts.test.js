@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { createApp } from '../src/app.js';
 import { openDatabase, ensureAdmin, ensureSeeds } from '../src/db.js';
 import { deriveKey, hashPassword, verifyPassword } from '../src/secrets.js';
-import { changeOwnPassword, login } from '../src/adminService.js';
-import { createUser, updateUser } from '../src/accounts.js';
+import { changeOwnPassword, login, importContacts, prepareDatabase } from '../src/adminService.js';
+import { createUser, updateUser, listAudit, audit } from '../src/accounts.js';
 
 const csrf = { 'Content-Type': 'application/json', 'X-Huike-Request': '1' };
+const consent = { granted: true, source: '表单留资', evidence: '表单勾选同意电话联系', grantedAt: '2026-12-01T02:00:00.000Z' };
 
 function file() {
   return join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite');
@@ -90,14 +91,30 @@ test('改密码：旧密码错误、弱密码、改后登录与会话、重启�
   assert.equal(verifyPassword('test-pass-123', row.password_hash), true);
 });
 
-test('连续用错旧密码会触发登录限流', () => {
+test('连续用错旧密码会锁定，锁定期内正确旧密码也不能改', () => {
   const db = openDatabase(file());
   ensureAdmin(db, 'admin', 'test-pass-123');
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get('admin');
+  const before = user.password_hash;
   for (let i = 0; i < 4; i += 1) {
     assert.throws(() => changeOwnPassword(db, { id: user.id, username: 'admin' }, { oldPassword: 'bad-pass-00', newPassword: 'New-pass-123', confirm: 'New-pass-123' }, '127.0.0.1'), /旧密码/);
   }
   assert.throws(() => changeOwnPassword(db, { id: user.id, username: 'admin' }, { oldPassword: 'bad-pass-00', newPassword: 'New-pass-123', confirm: 'New-pass-123' }, '127.0.0.1'), /15 分钟/);
+  assert.throws(() => changeOwnPassword(db, { id: user.id, username: 'admin' }, { oldPassword: 'test-pass-123', newPassword: 'New-pass-123', confirm: 'New-pass-123' }, '127.0.0.1'), /15 分钟/);
+  assert.throws(() => login(db, 'admin', 'test-pass-123', '127.0.0.1'), /15 分钟/);
+  const after = db.prepare('SELECT password_hash FROM users WHERE username = ?').get('admin');
+  assert.equal(after.password_hash, before);
+  const logs = db.prepare(`SELECT action, detail FROM audit_logs WHERE action IN ('登录失败', '锁定')`).all();
+  assert.ok(logs.some((row) => row.action === '登录失败' && row.detail.includes('127.0.0.1')));
+  assert.ok(logs.some((row) => row.action === '锁定'));
+  assert.equal(logs.some((row) => /bad-pass|test-pass/.test(row.detail)), false);
+});
+
+test('新密码不能与当前密码相同', () => {
+  const db = openDatabase(file());
+  ensureAdmin(db, 'admin', 'Old-pass-123');
+  const user = db.prepare('SELECT * FROM users WHERE username = ?').get('admin');
+  assert.throws(() => changeOwnPassword(db, { id: user.id, username: 'admin' }, { oldPassword: 'Old-pass-123', newPassword: 'Old-pass-123', confirm: 'Old-pass-123' }, '10.0.0.8'), /不能与当前密码相同/);
 });
 
 test('角色越权返回 403，坐席只看自己的线索，停用吊销会话，最后一个管理员受保护', async () => {
@@ -123,7 +140,10 @@ test('角色越权返回 403，坐席只看自己的线索，停用吊销会话�
     assert.equal((await fetch(`${srv.base}/api/admin/integrations`, { headers })).status, 403);
     assert.equal((await fetch(`${srv.base}/api/admin/contacts/export`, { method: 'POST', headers })).status, 403);
     assert.equal((await fetch(`${srv.base}/api/admin/users`, { headers })).status, 403);
-    assert.equal((await fetch(`${srv.base}/api/admin/suppressions`, { headers })).status, 403);
+    const block = await fetch(`${srv.base}/api/admin/suppressions`, { headers });
+    assert.equal(block.status, 200);
+    const listed = await block.json();
+    for (const row of listed.suppressions) assert.match(row.phone, /\*/);
     assert.equal((await fetch(`${srv.base}/api/admin/contacts`, { headers })).status, 200);
 
     const seatLogin = await loginAs(srv.base, 'seat01', 'Seat-pass-123');
@@ -149,4 +169,49 @@ test('角色越权返回 403，坐席只看自己的线索，停用吊销会话�
     await srv.close();
   }
   assert.throws(() => updateUser(db, admin, admin.id, { status: '停用' }), /最后一个启用的管理员/);
+});
+
+test('同库同密钥升级不改已有密码和号码密文', () => {
+  const path = file();
+  const key = deriveKey('test-key-material');
+  const db = openDatabase(path);
+  ensureAdmin(db, 'admin', 'Keep-me-12345');
+  ensureSeeds(db);
+  importContacts(db, [{ name: '老客户', phone: '13800138111', product: '票务系统', consent }], key);
+  const before = db.prepare('SELECT phone, phone_hmac FROM contacts').get();
+  const adminHash = db.prepare('SELECT password_hash FROM admins WHERE username = ?').get('admin').password_hash;
+  db.exec('DROP TABLE users');
+  const reopened = openDatabase(path);
+  prepareDatabase(reopened, key);
+  ensureAdmin(reopened, 'admin', 'Different-env-999');
+  const user = reopened.prepare('SELECT password_hash, status FROM users WHERE username = ?').get('admin');
+  assert.equal(user.password_hash, adminHash);
+  assert.equal(verifyPassword('Keep-me-12345', user.password_hash), true);
+  const after = reopened.prepare('SELECT phone, phone_hmac FROM contacts').get();
+  assert.equal(after.phone, before.phone);
+  assert.equal(after.phone_hmac, before.phone_hmac);
+  reopened.prepare(`UPDATE users SET status = '停用', role = 'ops' WHERE username = 'admin'`).run();
+  ensureAdmin(reopened, 'admin', 'Reset-pass-123', { reset: true });
+  const restored = reopened.prepare('SELECT password_hash, status, role FROM users WHERE username = ?').get('admin');
+  assert.equal(restored.status, '启用');
+  assert.equal(restored.role, 'admin');
+  assert.equal(verifyPassword('Reset-pass-123', restored.password_hash), true);
+  const still = reopened.prepare('SELECT phone FROM contacts').get();
+  assert.equal(still.phone, before.phone);
+});
+
+test('日志分页，超过一万条才删除 180 天前的记录', () => {
+  const db = openDatabase(file());
+  ensureAdmin(db, 'admin', 'test-pass-123');
+  const insert = db.prepare(`INSERT INTO audit_logs (id, user_id, username, action, detail, created_at) VALUES (?, NULL, 'admin', '登录失败', 'IP 10.0.0.1', ?)`);
+  const old = '2020-01-01T00:00:00.000Z';
+  for (let i = 0; i < 10001; i += 1) insert.run(`old-${i}`, old);
+  audit(db, { username: 'admin' }, '登录', '登录成功');
+  const left = db.prepare('SELECT COUNT(*) AS n FROM audit_logs').get().n;
+  assert.equal(left, 10000);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录'`).get().n, 1);
+  const page = listAudit(db, 1, 2);
+  assert.equal(page.logs.length, 2);
+  assert.equal(page.total, 10000);
+  assert.equal(page.page, 1);
 });

@@ -20,8 +20,15 @@ body{display:block;overflow-x:hidden}
 .top .btn{white-space:nowrap}
 .pass-screen{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:40;display:grid;place-items:center;padding:24px}
 .pass-card{width:min(440px,100%);background:#fff;border-radius:16px;padding:24px}
+.nav-mask{display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:15}
+#shell.nav-open .nav-mask{display:block}
+#view table.fit{table-layout:fixed;width:100%}
+#view table.fit th,#view table.fit td{white-space:normal;word-break:break-word;vertical-align:top}
+#view table.fit input,#view table.fit select{width:100%;min-width:0}
+#view table.fit .stack{display:flex;flex-direction:column;gap:4px;align-items:stretch}
 @media(max-width:800px){
-  #shell>.side{position:fixed;z-index:20;transform:translateX(-105%);transition:transform .2s ease}
+  .crumb-wide{display:none}
+  #shell>.side{display:flex !important;position:fixed;z-index:20;top:0;left:0;bottom:0;width:224px;height:100vh;flex:0 0 224px;transform:translateX(-105%);transition:transform .2s ease}
   #shell.nav-open>.side{transform:none}
   #shell>main{margin-left:0 !important}
   .nav-btn{display:inline-flex}

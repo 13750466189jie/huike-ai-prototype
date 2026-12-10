@@ -8,6 +8,7 @@ const PERMS = {
     'tasks.read', 'tasks.write',
     'scripts.read', 'scripts.write',
     'calls.read',
+    'suppressions.read',
     'leads.read', 'leads.write', 'leads.assign',
     'knowledge.read',
     'wecom.read', 'wecom.write',
@@ -41,6 +42,9 @@ export function assertAny(user, perms) {
   throw httpError(403, 'FORBIDDEN', '没有权限做这件事');
 }
 
+const AUDIT_KEEP_DAYS = 180;
+const AUDIT_KEEP_MIN = 10000;
+
 export function audit(db, user, action, detail) {
   db.exec(`CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
@@ -58,16 +62,32 @@ export function audit(db, user, action, detail) {
     String(detail || '').slice(0, 500),
     new Date().toISOString()
   );
+  pruneAudit(db);
 }
 
-export function listAudit(db) {
-  return db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200').all().map((row) => ({
+function pruneAudit(db) {
+  const total = db.prepare('SELECT COUNT(*) AS n FROM audit_logs').get().n;
+  if (total <= AUDIT_KEEP_MIN) return;
+  const cutoff = new Date(Date.now() - AUDIT_KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const old = db.prepare('SELECT COUNT(*) AS n FROM audit_logs WHERE created_at < ?').get(cutoff).n;
+  const deletable = Math.min(old, total - AUDIT_KEEP_MIN);
+  if (deletable > 0) {
+    db.prepare(`DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE created_at < ? ORDER BY created_at ASC LIMIT ?)`).run(cutoff, deletable);
+  }
+}
+
+export function listAudit(db, page = 1, pageSize = 50) {
+  const size = Math.min(100, Math.max(1, Number(pageSize) || 50));
+  const current = Math.max(1, Number(page) || 1);
+  const total = db.prepare('SELECT COUNT(*) AS n FROM audit_logs').get().n;
+  const logs = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ? OFFSET ?').all(size, (current - 1) * size).map((row) => ({
     id: row.id,
     username: row.username,
     action: row.action,
     detail: row.detail,
     createdAt: row.created_at
   }));
+  return { logs, total, page: current, pageSize: size };
 }
 
 export function listUsers(db) {

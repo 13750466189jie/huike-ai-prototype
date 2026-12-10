@@ -6,7 +6,7 @@ const NAV = [
   ['获客', 'tasks', '外呼任务', ['admin', 'ops']],
   ['获客', 'scripts', 'AI话术', ['admin', 'ops']],
   ['获客', 'calls', '通话记录', ['admin', 'ops', 'agent']],
-  ['获客', 'blocklist', '拒呼名单', ['admin']],
+  ['获客', 'blocklist', '拒呼名单', ['admin', 'ops']],
   ['转化', 'leads', '线索池', ['admin', 'ops', 'agent']],
   ['转化', 'knowledge', '知识库', ['admin', 'ops']],
   ['转化', 'wecom', '自动加微信', ['admin', 'ops']],
@@ -77,6 +77,7 @@ async function boot() {
   $('#logout').onclick = async () => { await api('/api/admin/logout', { method: 'POST' }); showLogin(); };
   $('#password').onclick = () => showPassword(false);
   $('#nav-toggle').onclick = () => $('#shell').classList.toggle('nav-open');
+  $('#nav-mask').onclick = () => $('#shell').classList.remove('nav-open');
   if (!boot.bound) {
     window.addEventListener('hashchange', () => { $('#shell').classList.remove('nav-open'); render(); });
     boot.bound = true;
@@ -123,7 +124,7 @@ function render() {
   }).join('') + '<div class="ng">文档</div><a href="/prototype/#/doc" target="_blank" rel="noopener">产品方案</a>';
   const current = NAV.find((item) => item[1] === id);
   const allowed = current && current[3].includes(me.role);
-  $('#crumb').innerHTML = `趣获客 AI / <b>${allowed ? current[2] : '数据看板'}</b>`;
+  $('#crumb').innerHTML = `<span class="crumb-wide">趣获客 AI / </span><b>${allowed ? current[2] : '数据看板'}</b>`;
   const pages = { dashboard, contacts, tasks, scripts, calls, blocklist, leads, wecom, inbox, knowledge, market, settings, accounts, audit };
   (allowed ? pages[id] : dashboard)().catch((err) => { $('#view').innerHTML = `<div class="sheet"><div class="alert">${esc(err.message)}</div></div>`; });
 }
@@ -267,8 +268,8 @@ async function leads() {
   const assignees = me.role === 'agent' ? { users: [] } : await api('/api/admin/assignees');
   const canAssign = me.role !== 'agent';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
-    <div class="card"><table><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td><input data-note="${row.id}" value="${esc(row.note || '')}" placeholder="备注"> <button class="btn sm" data-save-note="${row.id}" type="button">保存</button></td><td>${canAssign ? `<select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select> <button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+    <div class="card"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td><input data-note="${row.id}" value="${esc(row.note || '')}" placeholder="备注"> <button class="btn sm" data-save-note="${row.id}" type="button">保存</button></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
@@ -317,33 +318,49 @@ async function accounts() {
     } catch (err) { $('#u-msg').textContent = err.message; }
   };
   document.querySelectorAll('[data-role]').forEach((select) => {
+    select.dataset.prev = select.value;
     select.onchange = async () => {
+      const name = select.closest('tr').querySelector('b').textContent;
+      if (!window.confirm(`确定把「${name}」的角色改为${ROLE_NAME[select.value]}？`)) {
+        select.value = select.dataset.prev;
+        return;
+      }
       try { await api(`/api/admin/users/${select.dataset.role}`, { method: 'POST', body: { role: select.value } }); accounts(); }
-      catch (err) { alert(err.message); accounts(); }
+      catch (err) { window.alert(err.message); accounts(); }
     };
   });
   document.querySelectorAll('[data-toggle]').forEach((btn) => {
     btn.onclick = async () => {
-      try { await api(`/api/admin/users/${btn.dataset.toggle}`, { method: 'POST', body: { status: btn.dataset.status } }); accounts(); }
-      catch (err) { alert(err.message); }
+      const name = btn.closest('tr').querySelector('b').textContent;
+      const next = btn.dataset.status;
+      if (!window.confirm(`确定${next}「${name}」？停用会立刻让该账号退出登录。`)) return;
+      try { await api(`/api/admin/users/${btn.dataset.toggle}`, { method: 'POST', body: { status: next } }); accounts(); }
+      catch (err) { window.alert(err.message); }
     };
   });
   document.querySelectorAll('[data-reset]').forEach((btn) => {
     btn.onclick = async () => {
+      const name = btn.closest('tr').querySelector('b').textContent;
+      if (!window.confirm(`确定重置「${name}」的密码？该账号的全部登录会失效。`)) return;
       const password = window.prompt('输入新的初始密码（至少 10 位，含字母和数字）');
       if (!password) return;
       try { await api(`/api/admin/users/${btn.dataset.reset}/reset`, { method: 'POST', body: { password } }); accounts(); }
-      catch (err) { alert(err.message); }
+      catch (err) { window.alert(err.message); }
     };
   });
 }
 
-async function audit() {
-  const data = await api('/api/admin/audit');
-  page('操作日志', '记录登录、导入、任务、导出、拒呼、平台配置和账号变更。', `
+async function audit(pageNo = 1) {
+  const data = await api(`/api/admin/audit?page=${pageNo}&pageSize=50`);
+  const pages = Math.max(1, Math.ceil((data.total || 0) / (data.pageSize || 50)));
+  page('操作日志', '记录登录成功、登录失败、锁定、导入、任务、导出、拒呼、平台配置和账号变更。日志保留 180 天，且至少保留最近 10000 条。不记录密码。', `
     <div class="card"><table><tr><th>时间（北京时间）</th><th>谁</th><th>动作</th><th>说明</th></tr>
-      ${data.logs.map((row) => `<tr><td class="small">${esc(beijing(row.createdAt))}</td><td>${esc(row.username)}</td><td>${esc(row.action)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="4">还没有记录</td></tr>'}
-    </table></div>`);
+      ${(data.logs || []).map((row) => `<tr><td class="small">${esc(beijing(row.createdAt))}</td><td>${esc(row.username)}</td><td>${esc(row.action)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="4">还没有记录</td></tr>'}
+    </table>
+    <div class="btns mt"><button class="btn sm" id="audit-prev" type="button" ${pageNo <= 1 ? 'disabled' : ''}>上一页</button><span class="small">第 ${pageNo} / ${pages} 页，共 ${data.total || 0} 条</span><button class="btn sm" id="audit-next" type="button" ${pageNo >= pages ? 'disabled' : ''}>下一页</button></div>
+    </div>`);
+  $('#audit-prev').onclick = () => audit(pageNo - 1);
+  $('#audit-next').onclick = () => audit(pageNo + 1);
 }
 
 async function wecom() {

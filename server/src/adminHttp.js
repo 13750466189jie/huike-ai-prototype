@@ -112,7 +112,7 @@ export async function handleAdmin(req, res, ctx) {
       const ip = clientIp(req);
       try {
         svc.assertLoginAllowed(ctx.db, ip, username);
-        const session = svc.login(ctx.db, username, String(body.password || ''));
+        const session = svc.login(ctx.db, username, String(body.password || ''), ip);
         svc.clearLoginFailures(ctx.db, ip, username);
         sendJson(res, 200, { username: session.username, live: ctx.outboundLive === true }, { 'Set-Cookie': sessionCookie(session.token, ctx.cookieSecure) });
       } catch (err) {
@@ -353,7 +353,9 @@ export async function handleAdmin(req, res, ctx) {
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/audit') {
       accounts.assertPerm(admin, 'audit.read');
-      sendJson(res, 200, { logs: accounts.listAudit(ctx.db) });
+      const page = Number(url.searchParams.get('page') || 1);
+      const pageSize = Number(url.searchParams.get('pageSize') || 50);
+      sendJson(res, 200, accounts.listAudit(ctx.db, page, pageSize));
       return true;
     }
     sendJson(res, 404, { error: 'NOT_FOUND' });

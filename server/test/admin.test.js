@@ -202,7 +202,7 @@ test('阿里云在线路清单里标记为已实现', async () => {
   }
 });
 
-test('数据库文件权限是 0600，改密码会更新哈希', () => {
+test('数据库文件权限是 0600，已有密码不会被环境变量覆盖', () => {
   const dir = mkdtempSync(join(tmpdir(), 'huike-'));
   const file = join(dir, 't.sqlite');
   const db = openDatabase(file);
@@ -210,7 +210,13 @@ test('数据库文件权限是 0600，改密码会更新哈希', () => {
   if (existsSync(`${file}-wal`)) assert.equal(statSync(`${file}-wal`).mode & 0o777, 0o600);
   ensureAdmin(db, 'admin', 'old-password-1');
   ensureAdmin(db, 'admin', 'new-password-1');
-  const row = db.prepare('SELECT password_hash FROM admins WHERE username = ?').get('admin');
-  assert.equal(verifyPassword('new-password-1', row.password_hash), true);
-  assert.equal(verifyPassword('old-password-1', row.password_hash), false);
+  const kept = db.prepare('SELECT password_hash, status FROM users WHERE username = ?').get('admin');
+  assert.equal(verifyPassword('old-password-1', kept.password_hash), true);
+  assert.equal(verifyPassword('new-password-1', kept.password_hash), false);
+  db.prepare(`UPDATE users SET status = '停用' WHERE username = 'admin'`).run();
+  ensureAdmin(db, 'admin', 'new-password-1', { reset: true });
+  const reset = db.prepare('SELECT password_hash, status, role FROM users WHERE username = ?').get('admin');
+  assert.equal(reset.status, '启用');
+  assert.equal(reset.role, 'admin');
+  assert.equal(verifyPassword('new-password-1', reset.password_hash), true);
 });
