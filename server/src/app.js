@@ -8,6 +8,7 @@ import { dialYunfu, readYunfuDetail, customerTextsFromVoiceDetail } from './prov
 import { importTaskNumber } from './providers/yunfuTask.js';
 import { originateCall, buildAudioForkCommand } from './providers/freeswitch.js';
 import { handleAdmin } from './adminHttp.js';
+import { persistCallOutcome, phoneIsSuppressed } from './adminService.js';
 
 function httpError(status, code, message) {
   const err = new Error(message);
@@ -137,6 +138,9 @@ export function createApp(env) {
     if (!PRODUCTS.includes(body.product)) throw httpError(400, 'BAD_PRODUCT', '产品必须是：' + PRODUCTS.join('、'));
     const consent = requireConsent(body.consent);
     const phone = nationalMobile(body.to);
+    if (env.admin?.db && phoneIsSuppressed(env.admin.db, phone)) {
+      throw httpError(409, 'SUPPRESSED', '该号码在拒呼名单中，没有拨号');
+    }
     if (provider !== 'mock' && body.customerTurns) {
       throw httpError(400, 'TURNS_ONLY_FOR_MOCK', 'customerTurns 只给本地模拟线路，不能当成真实客户的回答');
     }
@@ -176,11 +180,23 @@ export function createApp(env) {
         tts: createMockTts()
       });
       await session.hangup();
-      return store.update(call.id, applyGrade({
+      const updated = store.update(call.id, applyGrade({
         ...call,
         recording: result.recording,
         pipelineTrace: result.trace
       }, result, result.transcript));
+      if (env.admin?.db) {
+        persistCallOutcome(env.admin.db, {
+          phone,
+          provider: 'mock',
+          grade: updated.grade,
+          reason: updated.gradeReason,
+          product: body.product,
+          name: call.customerName,
+          transcript: updated.transcript
+        });
+      }
+      return updated;
     }
 
     if (provider === 'yunfu') {
@@ -257,19 +273,39 @@ export function createApp(env) {
     });
     const parsed = customerTextsFromVoiceDetail(detail);
     const lines = parsed.texts.map((text) => ({ role: 'customer', text }));
+    const recordingUrl = detail.call?.voice_url || detail.call?.recording_url || detail.call?.recordingUrl || '';
     if (!lines.length) {
-      return store.update(id, {
+      const updated = store.update(id, {
         status: detail.call.status || call.status,
         providerDetail: { status: detail.call.status, summary: detail.call.summary || '' },
         grade: null,
-        gradeReason: parsed.note
+        gradeReason: parsed.note,
+        recording: recordingUrl ? { type: 'provider', url: recordingUrl } : call.recording
       });
+      if (env.admin?.db && recordingUrl) {
+        persistCallOutcome(env.admin.db, { phone: call.phone, provider: 'yunfu', recordingUrl, product: call.product, name: call.customerName });
+      }
+      return updated;
     }
     const graded = gradeCustomerLines(call.product, lines);
-    return store.update(id, applyGrade({
+    const updated = store.update(id, applyGrade({
       ...call,
-      providerDetail: { status: detail.call.status, summary: detail.call.summary || '' }
+      providerDetail: { status: detail.call.status, summary: detail.call.summary || '' },
+      recording: recordingUrl ? { type: 'provider', url: recordingUrl } : call.recording
     }, graded, lines));
+    if (env.admin?.db) {
+      persistCallOutcome(env.admin.db, {
+        phone: call.phone,
+        provider: 'yunfu',
+        grade: updated.grade,
+        reason: updated.gradeReason,
+        recordingUrl,
+        transcript: lines,
+        product: call.product,
+        name: call.customerName
+      });
+    }
+    return updated;
   }
 
   function ingestCallback(payload, token) {
@@ -282,19 +318,47 @@ export function createApp(env) {
       const read = readClassicCallbackItem(item);
       const found = read.extra ? store.findByExtra(read.extra) : null;
       if (!found) {
-        saved.push({ matched: false, providerCallId: read.providerCallId });
+        if (env.admin?.db && read.phone) {
+          const lines = linesFromClassicDetail({ records: item.records || item.detail?.records || [] });
+          const graded = lines.some((line) => line.role === 'customer') ? gradeCustomerLines('票务系统', lines) : null;
+          persistCallOutcome(env.admin.db, {
+            phone: read.phone,
+            provider: 'yunfu-task',
+            grade: graded?.grade || null,
+            reason: graded?.reason || '',
+            recordingUrl: read.recordingUrl,
+            transcript: lines
+          });
+          saved.push({ matched: false, stored: true, providerCallId: read.providerCallId, grade: graded?.grade || null });
+        } else {
+          saved.push({ matched: false, providerCallId: read.providerCallId });
+        }
         continue;
       }
+      const lines = linesFromClassicDetail({ records: item.records || item.detail?.records || [] });
+      const graded = lines.some((line) => line.role === 'customer') ? gradeCustomerLines(found.product || '票务系统', lines) : null;
       store.update(found.id, {
         status: 'callback_received',
         providerCallId: read.providerCallId || found.providerCallId,
         recording: read.recordingUrl ? { type: 'provider', url: read.recordingUrl } : found.recording,
         durationSec: read.durationSec,
         providerIntention: read.providerIntention,
-        grade: null,
-        gradeReason: read.gradeNote
+        grade: graded?.grade || null,
+        gradeReason: graded?.reason || read.gradeNote,
+        transcript: lines
       });
-      saved.push({ matched: true, id: found.id, providerCallId: read.providerCallId });
+      if (env.admin?.db && read.phone) {
+        persistCallOutcome(env.admin.db, {
+          phone: read.phone,
+          provider: 'yunfu-task',
+          grade: graded?.grade || null,
+          reason: graded?.reason || '',
+          recordingUrl: read.recordingUrl,
+          transcript: lines,
+          product: found.product
+        });
+      }
+      saved.push({ matched: true, id: found.id, providerCallId: read.providerCallId, grade: graded?.grade || null });
     }
     return { count: items.length, saved };
   }

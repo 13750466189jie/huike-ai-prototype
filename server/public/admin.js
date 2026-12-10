@@ -15,6 +15,12 @@ const NAV = [
   ['系统', 'settings', '平台接入']
 ];
 
+function speaker(role) {
+  if (role === 'ai' || role === 'agent') return 'AI';
+  if (role === 'system') return '系统';
+  return '客户';
+}
+
 function beijing(iso) {
   if (!iso) return '';
   const date = new Date(iso);
@@ -181,7 +187,7 @@ async function calls() {
   document.querySelectorAll('[data-call]').forEach((btn) => {
     btn.onclick = async () => {
       const detail = await api(`/api/admin/calls/${btn.dataset.call}`);
-      $('#transcript').innerHTML = `<h3>${esc(detail.call.grade || '未定级')} · ${esc(detail.call.gradeReason)}</h3>` + (detail.call.transcript || []).map((line) => `<div class="tr-line"><span class="sp ${line.role === 'agent' ? 'ai' : 'cu'}">${line.role === 'agent' ? 'AI' : '客户'}</span><div>${esc(line.text)}</div></div>`).join('');
+      $('#transcript').innerHTML = `<h3>${esc(detail.call.grade || '未定级')} · ${esc(detail.call.gradeReason)}</h3>` + (detail.call.transcript || []).map((line) => `<div class="tr-line"><span class="sp ${line.role === 'agent' ? 'ai' : 'cu'}">${speaker(line.role)}</span><div>${esc(line.text)}</div></div>`).join('');
     };
   });
 }
@@ -246,7 +252,7 @@ async function inbox() {
   const draw = async (id) => {
     current = id;
     const detail = await api(`/api/admin/threads/${id}`);
-    $('#msgs').innerHTML = detail.thread.messages.map((msg) => `<div class="tr-line"><span class="sp ${msg.role === 'ai' ? 'ai' : 'cu'}">${msg.role === 'ai' ? 'AI' : '客户'}</span><div>${esc(msg.body)}</div></div>`).join('');
+    $('#msgs').innerHTML = detail.thread.messages.map((msg) => `<div class="tr-line"><span class="sp ${msg.role === 'agent' || msg.role === 'ai' ? 'ai' : 'cu'}">${speaker(msg.role)}</span><div>${esc(msg.body)}</div></div>`).join('');
   };
   if (current) draw(current);
   document.querySelectorAll('[data-th]').forEach((btn) => { btn.onclick = () => draw(btn.dataset.th); });

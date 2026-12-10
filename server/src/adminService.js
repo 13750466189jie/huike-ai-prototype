@@ -13,32 +13,40 @@ const SESSION_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const LOGIN_MAX = 5;
-const loginAttempts = new Map();
 
 function loginKey(ip, username) {
   return `${ip || 'unknown'}|${String(username || '')}`;
 }
 
-export function assertLoginAllowed(ip, username) {
-  const row = loginAttempts.get(loginKey(ip, username));
-  if (row?.lockedUntil > Date.now()) {
+function readLock(db, key) {
+  const row = db.prepare('SELECT fails_json, locked_until FROM login_lockouts WHERE lock_key = ?').get(key);
+  if (!row) return { fails: [], lockedUntil: 0 };
+  let fails = [];
+  try { fails = JSON.parse(row.fails_json || '[]'); } catch { fails = []; }
+  return { fails, lockedUntil: row.locked_until || 0 };
+}
+
+export function assertLoginAllowed(db, ip, username) {
+  const row = readLock(db, loginKey(ip, username));
+  if (row.lockedUntil > Date.now()) {
     throw httpError(429, 'LOCKED', '登录失败次数过多，请 15 分钟后再试');
   }
 }
 
-export function recordLoginFailure(ip, username) {
+export function recordLoginFailure(db, ip, username) {
   const key = loginKey(ip, username);
   const now = Date.now();
-  const row = loginAttempts.get(key) || { fails: [], lockedUntil: 0 };
-  row.fails = row.fails.filter((at) => now - at < LOGIN_WINDOW_MS);
-  row.fails.push(now);
-  if (row.fails.length >= LOGIN_MAX) row.lockedUntil = now + LOGIN_LOCK_MS;
-  loginAttempts.set(key, row);
-  return row.lockedUntil > now;
+  const row = readLock(db, key);
+  const fails = row.fails.filter((at) => now - at < LOGIN_WINDOW_MS);
+  fails.push(now);
+  const lockedUntil = fails.length >= LOGIN_MAX ? now + LOGIN_LOCK_MS : 0;
+  db.prepare(`INSERT INTO login_lockouts (lock_key, fails_json, locked_until) VALUES (?, ?, ?)
+    ON CONFLICT(lock_key) DO UPDATE SET fails_json = excluded.fails_json, locked_until = excluded.locked_until`).run(key, JSON.stringify(fails), lockedUntil);
+  return lockedUntil > now;
 }
 
-export function clearLoginFailures(ip, username) {
-  loginAttempts.delete(loginKey(ip, username));
+export function clearLoginFailures(db, ip, username) {
+  db.prepare('DELETE FROM login_lockouts WHERE lock_key = ?').run(loginKey(ip, username));
 }
 
 export function login(db, username, password) {
@@ -206,15 +214,19 @@ export function requireConsent(consent) {
 export function importContacts(db, rows) {
   const accepted = [];
   const rejected = [];
+  const seen = new Set();
+  const exists = db.prepare('SELECT id FROM contacts WHERE phone = ?');
   const insert = db.prepare(`INSERT INTO contacts (id, name, company, phone, product, consent_source, consent_evidence, consent_at, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (const row of rows || []) {
     try {
       if (!PRODUCTS.includes(row.product)) throw httpError(400, 'BAD_PRODUCT', '产品不在四条产品线里');
       const phone = nationalMobile(row.phone);
+      if (seen.has(phone) || exists.get(phone)) throw httpError(409, 'DUPLICATE', '号码重复，已跳过');
       const consent = requireConsent(row.consent);
       const id = randomUUID();
       insert.run(id, String(row.name || '').slice(0, 40), String(row.company || '').slice(0, 80), phone, row.product, consent.source, consent.evidence, consent.grantedAt, new Date().toISOString());
+      seen.add(phone);
       accepted.push({ id, phone: maskPhone(phone) });
     } catch (err) {
       rejected.push({ phone: String(row.phone || ''), reason: err.message });
@@ -269,15 +281,24 @@ export function createTask(db, body) {
     VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', '', ?)`).run(id, String(body.name || '未命名任务').slice(0, 80), body.product, body.provider || 'drill', concurrency, windowStart, windowEnd, new Date().toISOString());
   const contacts = chooseContacts(db, body);
   const insert = db.prepare('INSERT INTO task_items (id, task_id, contact_id, status) VALUES (?, ?, ?, ?)');
+  const seenPhones = new Set();
   let blocked = 0;
+  let duplicates = 0;
   for (const contact of contacts) {
+    if (seenPhones.has(contact.phone)) {
+      duplicates += 1;
+      insert.run(randomUUID(), id, contact.id, 'duplicate');
+      continue;
+    }
+    seenPhones.add(contact.phone);
     const suppressed = isSuppressed(db, contact.phone);
     if (suppressed) blocked += 1;
     insert.run(randomUUID(), id, contact.id, suppressed ? 'suppressed' : 'pending');
   }
-  if (blocked) {
-    db.prepare('UPDATE tasks SET note = ? WHERE id = ?').run(`创建时已排除拒呼号码 ${blocked} 个，未进入待呼。`, id);
-  }
+  const notes = [];
+  if (blocked) notes.push(`创建时已排除拒呼号码 ${blocked} 个，未进入待呼。`);
+  if (duplicates) notes.push(`同一任务里的重复号码 ${duplicates} 个已跳过。`);
+  if (notes.length) db.prepare('UPDATE tasks SET note = ? WHERE id = ?').run(notes.join(''), id);
   return getTask(db, id);
 }
 
@@ -378,14 +399,14 @@ export async function startTask(db, key, id, deps) {
   if (!drill.enabled) throw httpError(409, 'DRILL_OFF', '本地演练线路未启用');
   const turns = String(drill.fields.defaultTurns || '').split('|').map((item) => item.trim()).filter(Boolean);
   const script = engineScript(db.prepare('SELECT * FROM scripts WHERE product = ?').get(row.product));
-  const pending = db.prepare(`SELECT task_items.id AS item_id, contacts.* FROM task_items JOIN contacts ON contacts.id = task_items.contact_id
-    WHERE task_items.task_id = ? AND task_items.status = 'pending'`).all(id);
-  const size = Math.max(1, row.concurrency);
-  for (let i = 0; i < pending.length; i += size) {
+  while (true) {
     const fresh = db.prepare('SELECT status FROM tasks WHERE id = ?').get(id);
     if (fresh.status === 'paused') break;
-    const chunk = pending.slice(i, i + size);
-    await Promise.all(chunk.map((contact) => runDrillCall(db, row, contact, script, turns)));
+    const next = db.prepare(`SELECT task_items.id AS item_id, contacts.* FROM task_items JOIN contacts ON contacts.id = task_items.contact_id
+      WHERE task_items.task_id = ? AND task_items.status = 'pending' ORDER BY task_items.rowid LIMIT 1`).get(id);
+    if (!next) break;
+    if (!claimItem(db, next.item_id)) continue;
+    await runDrillCall(db, row, next, script, turns);
   }
   const left = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'pending'`).get(id).n;
   db.prepare(`UPDATE tasks SET status = ? WHERE id = ?`).run(left ? 'paused' : 'done', id);
@@ -395,13 +416,11 @@ export async function startTask(db, key, id, deps) {
 async function dialLive(db, key, task, deps) {
   const cfg = integrationRow(db, key, task.provider);
   if (!cfg.enabled) throw httpError(409, 'PROVIDER_OFF', '这条线路没有在平台接入里启用');
-  const pending = db.prepare(`SELECT task_items.id AS item_id, contacts.* FROM task_items JOIN contacts ON contacts.id = task_items.contact_id
-    WHERE task_items.task_id = ? AND task_items.status = 'pending'`).all(task.id);
-  for (const contact of pending) {
-    if (isSuppressed(db, contact.phone)) {
-      db.prepare(`UPDATE task_items SET status = 'suppressed' WHERE id = ?`).run(contact.item_id);
-      continue;
-    }
+  while (true) {
+    const contact = db.prepare(`SELECT task_items.id AS item_id, contacts.* FROM task_items JOIN contacts ON contacts.id = task_items.contact_id
+      WHERE task_items.task_id = ? AND task_items.status = 'pending' ORDER BY task_items.rowid LIMIT 1`).get(task.id);
+    if (!contact) break;
+    if (!claimItem(db, contact.item_id)) continue;
     const summary = await submitOne(task.provider, cfg, contact, deps);
     db.prepare(`INSERT INTO calls (id, task_id, contact_id, name, company, phone, product, provider, status, grade, grade_reason, transcript_json, recommend_wecom, real_call, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', NULL, ?, '[]', 0, 1, ?)`).run(
@@ -410,6 +429,59 @@ async function dialLive(db, key, task, deps) {
     );
     db.prepare(`UPDATE task_items SET status = 'submitted' WHERE id = ?`).run(contact.item_id);
   }
+}
+
+function claimItem(db, itemId) {
+  const row = db.prepare(`SELECT contacts.phone AS phone FROM task_items JOIN contacts ON contacts.id = task_items.contact_id WHERE task_items.id = ?`).get(itemId);
+  if (!row) return false;
+  if (isSuppressed(db, row.phone)) {
+    db.prepare(`UPDATE task_items SET status = 'suppressed' WHERE id = ? AND status = 'pending'`).run(itemId);
+    return false;
+  }
+  const result = db.prepare(`UPDATE task_items SET status = 'dialing' WHERE id = ? AND status = 'pending'`).run(itemId);
+  return result.changes === 1;
+}
+
+export function phoneIsSuppressed(db, phone) {
+  return isSuppressed(db, phone);
+}
+
+/** 云蝠话单、同步、FreeSWITCH、阿里云和模拟线路共用这一处写入拒呼。 */
+export function persistCallOutcome(db, input) {
+  const phone = nationalMobile(input.phone);
+  const recordingUrl = input.recordingUrl && /^https?:\/\//i.test(input.recordingUrl) ? input.recordingUrl : null;
+  const existing = input.callId
+    ? db.prepare('SELECT * FROM calls WHERE id = ?').get(input.callId)
+    : db.prepare('SELECT * FROM calls WHERE phone = ? ORDER BY created_at DESC LIMIT 1').get(phone);
+  let id = existing?.id;
+  if (existing) {
+    db.prepare(`UPDATE calls SET grade = ?, grade_reason = ?, recording_url = ?, provider = ?, transcript_json = ? WHERE id = ?`).run(
+      input.grade || existing.grade,
+      input.grade ? (input.reason || existing.grade_reason || '') : (existing.grade_reason || ''),
+      recordingUrl || existing.recording_url || null,
+      input.provider || existing.provider,
+      input.transcript ? JSON.stringify(input.transcript) : existing.transcript_json,
+      existing.id
+    );
+  } else {
+    id = randomUUID();
+    db.prepare(`INSERT INTO calls (id, task_id, contact_id, name, company, phone, product, provider, status, grade, grade_reason, transcript_json, recommend_wecom, real_call, recording_url, created_at)
+      VALUES (?, NULL, NULL, ?, '', ?, ?, ?, 'completed', ?, ?, ?, 0, ?, ?, ?)`).run(
+      id,
+      String(input.name || '').slice(0, 40),
+      phone,
+      input.product || '票务系统',
+      input.provider || 'provider',
+      input.grade || null,
+      input.reason || '',
+      JSON.stringify(input.transcript || []),
+      input.provider === 'drill' || input.provider === 'mock' ? 0 : 1,
+      recordingUrl,
+      new Date().toISOString()
+    );
+  }
+  if (input.grade === 'D') suppressNumber(db, phone, input.reason || '拒呼', id);
+  return id;
 }
 
 async function submitOne(provider, cfg, contact, deps) {

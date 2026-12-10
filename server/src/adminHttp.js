@@ -110,12 +110,12 @@ export async function handleAdmin(req, res, ctx) {
       const username = String(body.username || '');
       const ip = clientIp(req);
       try {
-        svc.assertLoginAllowed(ip, username);
+        svc.assertLoginAllowed(ctx.db, ip, username);
         const session = svc.login(ctx.db, username, String(body.password || ''));
-        svc.clearLoginFailures(ip, username);
+        svc.clearLoginFailures(ctx.db, ip, username);
         sendJson(res, 200, { username: session.username, live: ctx.outboundLive === true }, { 'Set-Cookie': sessionCookie(session.token, ctx.cookieSecure) });
       } catch (err) {
-        if (err.code === 'BAD_LOGIN' && svc.recordLoginFailure(ip, username)) {
+        if (err.code === 'BAD_LOGIN' && svc.recordLoginFailure(ctx.db, ip, username)) {
           err.status = 429;
           err.code = 'LOCKED';
           err.message = '登录失败次数过多，请 15 分钟后再试';
