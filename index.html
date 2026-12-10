@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>趣获客 AI · 外呼获客与微信自动接待平台（产品原型）</title>
+<link rel="stylesheet" href="app.css"></head>
+<body>
+<aside class="side">
+  <div class="brand"><div class="logo">趣</div><div><b>趣获客 AI</b><small>获客 · 加微 · 接待</small></div></div>
+  <nav id="nav"></nav>
+  <div class="side-foot"><span class="dot ok"></span> 原型演示环境 · 数据均为虚构</div>
+</aside>
+<main>
+  <header class="top">
+    <div class="crumb" id="crumb"></div>
+    <div class="top-r">
+      <div class="search"><input placeholder="搜索客户 / 手机号 / 任务…"></div>
+      <button class="icon-btn" onclick="toast('暂无新通知（原型）')">🔔<i class="badge">3</i></button>
+      <div class="me"><div class="avatar">陈</div><div><b>陈总</b><small>项目总监 · 超级管理员</small></div></div>
+    </div>
+  </header>
+  <section id="view"></section>
+</main>
+<div id="modal-root"></div><div id="toast"></div>
+<script src="data.js"></script><script src="app.js"></script><script src="doc.js"></script>
+</body></html>
