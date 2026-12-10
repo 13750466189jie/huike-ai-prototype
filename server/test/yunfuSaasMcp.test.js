@@ -314,6 +314,18 @@ test('密钥到期前 7 天在看板上提醒，提醒文字不含密钥', () =>
     secrets: { apiKey: SECRET }
   });
   assert.match(dashboard(db, { role: 'admin' }).keyWarning, /无法识别/);
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: `${tomorrowText} 12:00` },
+    secrets: { apiKey: SECRET }
+  });
+  assert.match(dashboard(db, { role: 'admin' }).keyWarning, /明天到期/);
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: `${year}/${month}-${day}` },
+    secrets: { apiKey: SECRET }
+  });
+  assert.match(dashboard(db, { role: 'admin' }).keyWarning, /无法识别/);
 });
 
 function todayBeijing() {

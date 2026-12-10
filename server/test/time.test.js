@@ -13,6 +13,7 @@ const consent = { granted: true, source: '表单留资', evidence: '表单勾选
 test('同意时间按北京时间理解，空的和未来的都拒绝', () => {
   assert.equal(parseConsentTime('2026-12-01 10:00'), '2026-12-01T02:00:00.000Z');
   assert.equal(parseConsentTime('2026-12-01 10:00:00'), '2026-12-01T02:00:00.000Z');
+  assert.equal(parseConsentTime('2026-12-01 10:00:00.123'), '2026-12-01T02:00:00.123Z');
   assert.equal(parseConsentTime('2026-12-01T02:00:00.000Z'), '2026-12-01T02:00:00.000Z');
   assert.equal(parseConsentTime('2026-12-01T02:00:00.123Z'), '2026-12-01T02:00:00.123Z');
   assert.equal(parseConsentTime('2026-12-01T10:00:00.123+08:00'), '2026-12-01T02:00:00.123Z');

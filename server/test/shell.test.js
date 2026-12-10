@@ -99,6 +99,13 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     assert.equal(overlap, false);
     const scroll = await wide.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(scroll <= 1280 + 2);
+    await wide.locator('.lead-table [data-note="lead-1"]').fill('还没保存的草稿');
+    await wide.locator('.lead-table [data-stage="lead-1"]').click();
+    await wide.waitForFunction(() => {
+      const area = document.querySelector('.lead-table [data-note="lead-1"]');
+      const row = document.querySelector('.lead-table tr[data-note-row="lead-1"]');
+      return area && area.value === '还没保存的草稿' && row && !row.hidden;
+    });
     const navText = await wide.locator('#nav').innerText();
     assert.equal(navText.includes('产品方案'), false);
     assert.equal(navText.includes('文档'), false);
@@ -176,6 +183,8 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.goto(`${base}/admin/#/leads`, { waitUntil: 'networkidle' });
     await wide.waitForSelector('.lead-card');
     assert.equal(await wide.locator('.lead-table').evaluate((el) => getComputedStyle(el).display), 'none');
+    await wide.locator('.lead-card [data-open-note="lead-1"]').click();
+    assert.equal(await wide.locator('.lead-card').first().locator('.note-editor').count(), 1);
     await wide.setViewportSize({ width: 768, height: 800 });
     await wide.waitForSelector('.lead-table');
     const noteFits = async (width) => {

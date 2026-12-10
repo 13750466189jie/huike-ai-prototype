@@ -18,6 +18,14 @@ const NAV = [
 ];
 const ROLE_NAME = { admin: '管理员', ops: '运营', agent: '坐席' };
 let me = { role: 'admin', username: '' };
+const noteDrafts = {};
+
+function stashOpenNotes() {
+  document.querySelectorAll('textarea[data-note]').forEach((area) => {
+    if (area.offsetParent === null) return;
+    noteDrafts[area.dataset.note] = area.value;
+  });
+}
 
 function speaker(role) {
   if (role === 'ai' || role === 'agent') return 'AI';
@@ -389,18 +397,24 @@ async function leads() {
   const assignees = me.role === 'agent' ? { users: [] } : await api('/api/admin/assignees');
   const canAssign = me.role !== 'agent';
   const noteButton = (row) => `<button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button>`;
-  const noteEditor = (row) => `<div class="note-editor"><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div>`;
+  const noteEditor = (row) => {
+    const draft = Object.prototype.hasOwnProperty.call(noteDrafts, row.id) ? noteDrafts[row.id] : null;
+    const text = draft === null ? (row.note || '') : draft;
+    return `<div class="note-editor"><textarea data-note="${row.id}" rows="3">${esc(text)}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div>`;
+  };
+  const noteOpen = (row) => Object.prototype.hasOwnProperty.call(noteDrafts, row.id);
   const actions = (row) => canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : '';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
     <div class="card lead-table"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell">${noteButton(row)}</td><td>${actions(row)}</td></tr><tr class="note-row" data-note-row="${row.id}" hidden><td colspan="8">${noteEditor(row)}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell">${noteButton(row)}</td><td>${actions(row)}</td></tr><tr class="note-row" data-note-row="${row.id}" ${noteOpen(row) ? '' : 'hidden'}><td colspan="8">${noteEditor(row)}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>
-    <div class="lead-cards">${data.leads.map((row) => `<article class="lead-card"><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div>${esc(row.phone)}</div><div>意向 <span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span> · ${esc(row.product)}</div><div>状态 ${esc(row.stage)}${row.assigneeName ? ` · ${esc(row.assigneeName)}` : ''}</div><div class="lead-time">${esc(beijing(row.createdAt))}</div><div class="note-cell">${noteButton(row)}</div><div class="note-editor" hidden>${noteEditor(row)}</div>${actions(row)}</article>`).join('') || '<p class="muted">还没有线索</p>'}</div>`);
+    <div class="lead-cards">${data.leads.map((row) => `<article class="lead-card"><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div>${esc(row.phone)}</div><div>意向 <span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span> · ${esc(row.product)}</div><div>状态 ${esc(row.stage)}${row.assigneeName ? ` · ${esc(row.assigneeName)}` : ''}</div><div class="lead-time">${esc(beijing(row.createdAt))}</div><div class="note-cell">${noteButton(row)}</div><div class="note-panel" ${noteOpen(row) ? '' : 'hidden'}>${noteEditor(row)}</div>${actions(row)}</article>`).join('') || '<p class="muted">还没有线索</p>'}</div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
     btn.onclick = async () => {
       const current = data.leads.find((row) => row.id === btn.dataset.stage);
       const next = order[Math.min(order.indexOf(current.stage) + 1, order.length - 1)];
+      stashOpenNotes();
       try {
         await api(`/api/admin/leads/${btn.dataset.stage}/stage`, { method: 'POST', body: { stage: next } });
         leads();
@@ -409,6 +423,7 @@ async function leads() {
   });
   document.querySelectorAll('[data-assign]').forEach((select) => {
     select.onchange = async () => {
+      stashOpenNotes();
       try {
         await api(`/api/admin/leads/${select.dataset.assign}/assign`, { method: 'POST', body: { userId: select.value } });
         leads();
@@ -419,11 +434,12 @@ async function leads() {
     btn.onclick = () => {
       const card = btn.closest('.lead-card');
       const editor = card
-        ? card.querySelector('.note-editor')
+        ? card.querySelector('.note-panel')
         : document.querySelector(`.lead-table tr[data-note-row="${btn.dataset.openNote}"]`);
       if (!editor) return;
       editor.hidden = !editor.hidden;
-      if (!editor.hidden) editor.querySelector('textarea').focus();
+      if (editor.hidden) delete noteDrafts[btn.dataset.openNote];
+      else editor.querySelector('textarea').focus();
     };
   });
   document.querySelectorAll('[data-save-note]').forEach((btn) => {
@@ -431,6 +447,7 @@ async function leads() {
       const input = [...document.querySelectorAll(`[data-note="${btn.dataset.saveNote}"]`)].find((el) => el.offsetParent !== null) || document.querySelector(`[data-note="${btn.dataset.saveNote}"]`);
       try {
         await api(`/api/admin/leads/${btn.dataset.saveNote}/note`, { method: 'POST', body: { note: input.value } });
+        delete noteDrafts[btn.dataset.saveNote];
         leads();
       } catch (err) { showError(err); }
     };

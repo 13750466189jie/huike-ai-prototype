@@ -1080,13 +1080,17 @@ function beijingDay(date = new Date()) {
 function parseKeyExpiry(raw) {
   const text = String(raw || '').trim();
   if (!text) return { empty: true };
-  const match = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  const match = text.match(/^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (!match) return { invalid: text };
   const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
+  const month = Number(match[3]);
+  const day = Number(match[4]);
+  const hour = match[5] == null ? null : Number(match[5]);
+  const minute = match[6] == null ? null : Number(match[6]);
+  const second = match[7] == null ? null : Number(match[7]);
   const dim = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (month < 1 || month > 12 || day < 1 || day > dim) return { invalid: text };
+  if (hour != null && (hour > 23 || minute > 59 || (second != null && second > 59))) return { invalid: text };
   return { iso: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
 }
 
