@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.js';
 import { openDatabase, ensureAdmin, ensureSeeds } from '../src/db.js';
-import { deriveKey } from '../src/secrets.js';
+import { deriveKey, verifyPassword } from '../src/secrets.js';
 
-async function boot() {
+async function boot(options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'huike-'));
   const db = openDatabase(join(dir, 't.sqlite'));
   ensureAdmin(db, 'admin', 'test-pass-123');
@@ -17,7 +17,7 @@ async function boot() {
     outboundLive: false,
     apiToken: '',
     fetchImpl,
-    admin: { db, key: deriveKey('test-key-material'), fetchImpl, outboundLive: false },
+    admin: { db, key: deriveKey('test-key-material'), fetchImpl, outboundLive: false, cookieSecure: Boolean(options.cookieSecure) },
     yunfu: { baseUrl: '', apiKey: '', channelId: '' },
     yunfuTask: { baseUrl: '', authorization: '', userId: '', taskId: '', webhookToken: '' },
     freeswitch: { host: '', port: '8021', password: '', gateway: '', callerId: '', socketTarget: '', audioForkUrl: '' }
@@ -27,8 +27,10 @@ async function boot() {
   return { base, close: () => new Promise((resolve) => app.server.close(resolve)) };
 }
 
+const csrf = { 'Content-Type': 'application/json', 'X-Huike-Request': '1' };
+
 async function login(base) {
-  const res = await fetch(`${base}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
+  const res = await fetch(`${base}/api/admin/login`, { method: 'POST', headers: csrf, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
   assert.equal(res.status, 200);
   const cookie = res.headers.get('set-cookie');
   return cookie.split(';')[0];
@@ -44,7 +46,7 @@ test('管理后台登录、密钥掩码、无同意拒绝、演练任务出 A �
     assert.equal(anon.status, 401);
 
     const cookie = await login(srv.base);
-    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+    const headers = { ...csrf, Cookie: cookie };
     const secret = 'super-secret-value';
     const saved = await fetch(`${srv.base}/api/admin/integrations/yunfu`, { method: 'PUT', headers, body: JSON.stringify({ enabled: false, fields: { baseUrl: 'https://example.invalid', channelId: 'ch-1' }, secrets: { apiKey: secret } }) });
     const savedBody = await saved.json();
@@ -120,7 +122,7 @@ test('真实线路在开关关闭时启动任务不会发请求', async () => {
   const base = `http://127.0.0.1:${app.server.address().port}`;
   try {
     const cookie = await login(base);
-    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+    const headers = { ...csrf, Cookie: cookie };
     await fetch(`${base}/api/admin/contacts`, { method: 'POST', headers, body: JSON.stringify({ rows: [{ name: '李', phone: '13900139000', product: '电商商城', consent: { granted: true, source: '老客户', evidence: '合同约定可回访', grantedAt: '2026-12-01T02:00:00.000Z' } }] }) });
     const task = await (await fetch(`${base}/api/admin/tasks`, { method: 'POST', headers, body: JSON.stringify({ name: '云蝠', product: '电商商城', provider: 'yunfu', concurrency: 1, windowStart: '00:00', windowEnd: '23:59' }) })).json();
     const started = await (await fetch(`${base}/api/admin/tasks/${task.task.id}/start`, { method: 'POST', headers })).json();
@@ -130,4 +132,85 @@ test('真实线路在开关关闭时启动任务不会发请求', async () => {
   } finally {
     await new Promise((resolve) => app.server.close(resolve));
   }
+});
+
+test('拒呼号码不能再次进入待呼', async () => {
+  const srv = await boot();
+  try {
+    const cookie = await login(srv.base);
+    const headers = { ...csrf, Cookie: cookie };
+    const consent = { granted: true, source: '表单留资', evidence: '表单勾选同意电话联系', grantedAt: '2026-12-01T02:00:00.000Z' };
+    await fetch(`${srv.base}/api/admin/integrations/drill`, { method: 'PUT', headers, body: JSON.stringify({ enabled: true, fields: { defaultTurns: '别打了' }, secrets: {} }) });
+    await fetch(`${srv.base}/api/admin/contacts`, { method: 'POST', headers, body: JSON.stringify({ rows: [{ name: '拒绝客户', phone: '13800138000', product: '票务系统', consent }] }) });
+    const first = await (await fetch(`${srv.base}/api/admin/tasks`, { method: 'POST', headers, body: JSON.stringify({ name: '第一次', product: '票务系统', provider: 'drill', concurrency: 1, windowStart: '00:00', windowEnd: '23:59' }) })).json();
+    assert.equal(first.task.items.pending, 1);
+    await fetch(`${srv.base}/api/admin/tasks/${first.task.id}/start`, { method: 'POST', headers });
+    const calls = await (await fetch(`${srv.base}/api/admin/calls`, { headers })).json();
+    assert.equal(calls.calls.length, 1);
+    assert.equal(calls.calls[0].grade, 'D');
+    const blocked = await (await fetch(`${srv.base}/api/admin/suppressions`, { headers })).json();
+    assert.equal(blocked.suppressions.length, 1);
+    assert.equal(blocked.suppressions[0].phone, '138****8000');
+    const second = await (await fetch(`${srv.base}/api/admin/tasks`, { method: 'POST', headers, body: JSON.stringify({ name: '第二次', product: '票务系统', provider: 'drill', concurrency: 1, windowStart: '00:00', windowEnd: '23:59' }) })).json();
+    assert.equal(second.task.items.pending || 0, 0);
+    assert.equal(second.task.items.suppressed, 1);
+    await fetch(`${srv.base}/api/admin/tasks/${second.task.id}/start`, { method: 'POST', headers });
+    const again = await (await fetch(`${srv.base}/api/admin/calls`, { headers })).json();
+    assert.equal(again.calls.filter((row) => row.grade === 'D').length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('登录需要 CSRF 头，连续失败会锁定该账号', async () => {
+  const srv = await boot();
+  try {
+    const missing = await fetch(`${srv.base}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
+    assert.equal(missing.status, 403);
+    for (let i = 0; i < 4; i += 1) {
+      const res = await fetch(`${srv.base}/api/admin/login`, { method: 'POST', headers: csrf, body: JSON.stringify({ username: 'attacker', password: 'wrong-pass' }) });
+      assert.equal(res.status, 401);
+    }
+    const locked = await fetch(`${srv.base}/api/admin/login`, { method: 'POST', headers: csrf, body: JSON.stringify({ username: 'attacker', password: 'wrong-pass' }) });
+    assert.equal(locked.status, 429);
+    const admin = await fetch(`${srv.base}/api/admin/login`, { method: 'POST', headers: csrf, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
+    assert.equal(admin.status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('HTTPS 开关会给会话 Cookie 加上 Secure', async () => {
+  const srv = await boot({ cookieSecure: true });
+  try {
+    const res = await fetch(`${srv.base}/api/admin/login`, { method: 'POST', headers: csrf, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
+    assert.match(res.headers.get('set-cookie'), /Secure/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('阿里云在线路清单里标记为已实现', async () => {
+  const srv = await boot();
+  try {
+    const body = await (await fetch(`${srv.base}/api/providers`)).json();
+    const aliyun = body.providers.find((item) => item.id === 'aliyun');
+    assert.equal(aliyun.implemented, true);
+    assert.equal(aliyun.placesRealCalls, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('数据库文件权限是 0600，改密码会更新哈希', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'huike-'));
+  const file = join(dir, 't.sqlite');
+  const db = openDatabase(file);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  if (existsSync(`${file}-wal`)) assert.equal(statSync(`${file}-wal`).mode & 0o777, 0o600);
+  ensureAdmin(db, 'admin', 'old-password-1');
+  ensureAdmin(db, 'admin', 'new-password-1');
+  const row = db.prepare('SELECT password_hash FROM admins WHERE username = ?').get('admin');
+  assert.equal(verifyPassword('new-password-1', row.password_hash), true);
+  assert.equal(verifyPassword('old-password-1', row.password_hash), false);
 });

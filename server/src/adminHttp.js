@@ -51,8 +51,27 @@ function cookieToken(req) {
   return hit ? decodeURIComponent(hit.slice('huike_session='.length)) : '';
 }
 
-function sessionCookie(token) {
-  return `huike_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`;
+function sessionCookie(token, secure, clear = false) {
+  return `huike_session=${clear ? '' : encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${clear ? 0 : 43200}${secure ? '; Secure' : ''}`;
+}
+
+function clientIp(req) {
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function prototypeAsset(pathname) {
+  const map = {
+    '/prototype/': 'index.html',
+    '/prototype/index.html': 'index.html',
+    '/prototype/app.css': 'app.css',
+    '/prototype/app.js': 'app.js',
+    '/prototype/data.js': 'data.js',
+    '/prototype/doc.js': 'doc.js'
+  };
+  const name = map[pathname];
+  if (!name) return null;
+  const ext = name.slice(name.lastIndexOf('.'));
+  return { path: fileURLToPath(new URL(`../../${name}`, import.meta.url)), ext };
 }
 
 export async function handleAdmin(req, res, ctx) {
@@ -67,6 +86,12 @@ export async function handleAdmin(req, res, ctx) {
     res.end();
     return true;
   }
+  const proto = prototypeAsset(url.pathname);
+  if (proto) {
+    res.writeHead(200, { 'Content-Type': types[proto.ext] || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(readFileSync(proto.path));
+    return true;
+  }
   if (files[url.pathname]) {
     const path = files[url.pathname];
     const ext = path.slice(path.lastIndexOf('.'));
@@ -76,15 +101,32 @@ export async function handleAdmin(req, res, ctx) {
   }
   if (!url.pathname.startsWith('/api/admin')) return false;
   try {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.headers['x-huike-request'] !== '1') {
+      sendJson(res, 403, { error: 'CSRF', message: '缺少 X-Huike-Request，已拒绝跨站请求' });
+      return true;
+    }
     if (req.method === 'POST' && url.pathname === '/api/admin/login') {
       const body = await readJson(req);
-      const session = svc.login(ctx.db, String(body.username || ''), String(body.password || ''));
-      sendJson(res, 200, { username: session.username, live: ctx.outboundLive === true }, { 'Set-Cookie': sessionCookie(session.token) });
+      const username = String(body.username || '');
+      const ip = clientIp(req);
+      try {
+        svc.assertLoginAllowed(ip, username);
+        const session = svc.login(ctx.db, username, String(body.password || ''));
+        svc.clearLoginFailures(ip, username);
+        sendJson(res, 200, { username: session.username, live: ctx.outboundLive === true }, { 'Set-Cookie': sessionCookie(session.token, ctx.cookieSecure) });
+      } catch (err) {
+        if (err.code === 'BAD_LOGIN' && svc.recordLoginFailure(ip, username)) {
+          err.status = 429;
+          err.code = 'LOCKED';
+          err.message = '登录失败次数过多，请 15 分钟后再试';
+        }
+        throw err;
+      }
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
       svc.logout(ctx.db, cookieToken(req));
-      sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'huike_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', ctx.cookieSecure, true) });
       return true;
     }
     const admin = svc.sessionAdmin(ctx.db, cookieToken(req));
@@ -155,6 +197,10 @@ export async function handleAdmin(req, res, ctx) {
       sendJson(res, 200, { task: svc.pauseTask(ctx.db, decodeURIComponent(pause[1])) });
       return true;
     }
+    if (req.method === 'GET' && url.pathname === '/api/admin/suppressions') {
+      sendJson(res, 200, { suppressions: svc.listSuppressions(ctx.db) });
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/admin/calls') {
       sendJson(res, 200, { calls: svc.listCalls(ctx.db) });
       return true;
@@ -194,6 +240,11 @@ export async function handleAdmin(req, res, ctx) {
     if (req.method === 'POST' && thread) {
       const body = await readJson(req);
       sendJson(res, 200, { thread: svc.postThreadMessage(ctx.db, ctx.key, decodeURIComponent(thread[1]), body.text) });
+      return true;
+    }
+    const handoff = url.pathname.match(/^\/api\/admin\/threads\/([^/]+)\/handoff$/);
+    if (req.method === 'POST' && handoff) {
+      sendJson(res, 200, { thread: svc.handoffThread(ctx.db, decodeURIComponent(handoff[1])) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/market') {

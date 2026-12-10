@@ -1,7 +1,7 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { hashPassword } from './secrets.js';
+import { hashPassword, verifyPassword } from './secrets.js';
 import { INTEGRATIONS } from './integrations.js';
 import { scriptSeed } from './dialogue.js';
 
@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS calls (
   transcript_json TEXT NOT NULL DEFAULT '[]',
   recommend_wecom INTEGER NOT NULL DEFAULT 0,
   real_call INTEGER NOT NULL DEFAULT 0,
+  recording_url TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS suppressions (
+  phone TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  source_call_id TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS leads (
@@ -111,6 +118,7 @@ CREATE TABLE IF NOT EXISTS threads (
   name TEXT NOT NULL,
   product TEXT NOT NULL,
   grade TEXT NOT NULL,
+  handoff INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -139,15 +147,38 @@ export function openDatabase(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  ensureColumn(db, 'calls', 'recording_url', 'recording_url TEXT');
+  ensureColumn(db, 'threads', 'handoff', 'handoff INTEGER NOT NULL DEFAULT 0');
+  if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
+  tightenDbPermissions(file);
   return db;
 }
 
+export function tightenDbPermissions(file) {
+  if (!file || file === ':memory:') return;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const path = `${file}${suffix}`;
+    if (existsSync(path)) chmodSync(path, 0o600);
+  }
+}
+
+function ensureColumn(db, table, name, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((col) => col.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+}
+
 export function ensureAdmin(db, username, password) {
-  const existing = db.prepare('SELECT id FROM admins WHERE username = ?').get(username);
-  if (existing) return existing.id;
-  const id = cryptoId();
-  db.prepare('INSERT INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)').run(id, username, hashPassword(password), new Date().toISOString());
-  return id;
+  const existing = db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
+  if (!existing) {
+    const id = cryptoId();
+    db.prepare('INSERT INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)').run(id, username, hashPassword(password), new Date().toISOString());
+    return id;
+  }
+  if (!verifyPassword(password, existing.password_hash)) {
+    db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(password), existing.id);
+    db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(existing.id);
+  }
+  return existing.id;
 }
 
 export function ensureSeeds(db) {

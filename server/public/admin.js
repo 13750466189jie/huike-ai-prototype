@@ -6,15 +6,25 @@ const NAV = [
   ['获客', 'tasks', '外呼任务'],
   ['获客', 'scripts', 'AI话术'],
   ['获客', 'calls', '通话记录'],
+  ['获客', 'blocklist', '拒呼名单'],
   ['转化', 'leads', '线索池'],
+  ['转化', 'knowledge', '知识库'],
   ['转化', 'wecom', '自动加微信'],
   ['转化', 'inbox', '微信AI接待'],
   ['变现', 'market', '线索售卖'],
   ['系统', 'settings', '平台接入']
 ];
 
+function beijing(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  const text = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
+  return `${text} 北京时间`;
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options, body: options.body ? JSON.stringify(options.body) : undefined });
+  const res = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Huike-Request': '1', ...(options.headers || {}) }, ...options, body: options.body ? JSON.stringify(options.body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.endsWith('/login')) {
     showLogin();
@@ -66,10 +76,10 @@ function render() {
     const head = g === group ? '' : `<div class="ng">${g}</div>`;
     group = g;
     return `${head}<a href="#/${key}" class="${key === id ? 'on' : ''}">${name}</a>`;
-  }).join('');
+  }).join('') + '<div class="ng">文档</div><a href="/prototype/#/doc" target="_blank" rel="noopener">产品方案</a>';
   const current = NAV.find((item) => item[1] === id);
   $('#crumb').innerHTML = `趣获客 AI / <b>${current ? current[2] : ''}</b>`;
-  const pages = { dashboard, contacts, tasks, scripts, calls, leads, wecom, inbox, market, settings };
+  const pages = { dashboard, contacts, tasks, scripts, calls, blocklist, leads, wecom, inbox, knowledge, market, settings };
   (pages[id] || dashboard)().catch((err) => { $('#view').innerHTML = `<div class="alert">${esc(err.message)}</div>`; });
 }
 
@@ -109,7 +119,7 @@ async function contacts() {
       <p id="c-msg" class="small muted"></p>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
-      ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(row.consentAt)}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
+      ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(beijing(row.consentAt))}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
     </table></div>`);
   $('#c-add').onclick = async () => {
     const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source: $('#c-src').value, evidence: $('#c-ev').value, grantedAt: $('#c-at').value } }] } });
@@ -165,8 +175,8 @@ async function scripts() {
 async function calls() {
   const data = await api('/api/admin/calls');
   page('通话记录', '演练记录 realCall 为否。等级按客户回答里的需要、不需要、多少钱、加微信、别打了来判定。', `
-    <div class="card"><table><tr><th>时间</th><th>客户</th><th>号码</th><th>产品</th><th>线路</th><th>等级</th><th>真实拨号</th><th></th></tr>
-      ${data.calls.map((row) => `<tr><td class="small">${esc(row.createdAt)}</td><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.provider)}</td><td>${row.grade ? `<span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span>` : '—'}</td><td>${row.realCall ? '是' : '否'}</td><td><button class="btn sm" data-call="${row.id}" type="button">转写</button></td></tr>`).join('') || '<tr><td colspan="8">还没有通话</td></tr>'}
+    <div class="card"><table><tr><th>时间（北京时间）</th><th>客户</th><th>号码</th><th>产品</th><th>线路</th><th>等级</th><th>真实拨号</th><th>录音</th><th></th></tr>
+      ${data.calls.map((row) => `<tr><td class="small">${esc(beijing(row.createdAt))}</td><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.provider)}</td><td>${row.grade ? `<span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span>` : '—'}</td><td>${row.realCall ? '是' : '否'}</td><td>${row.recordingUrl ? `<audio controls src="${esc(row.recordingUrl)}"></audio>` : '<span class="small muted">无录音</span>'}</td><td><button class="btn sm" data-call="${row.id}" type="button">转写</button></td></tr>`).join('') || '<tr><td colspan="9">还没有通话</td></tr>'}
     </table><div id="transcript" class="mt"></div></div>`);
   document.querySelectorAll('[data-call]').forEach((btn) => {
     btn.onclick = async () => {
@@ -174,6 +184,21 @@ async function calls() {
       $('#transcript').innerHTML = `<h3>${esc(detail.call.grade || '未定级')} · ${esc(detail.call.gradeReason)}</h3>` + (detail.call.transcript || []).map((line) => `<div class="tr-line"><span class="sp ${line.role === 'agent' ? 'ai' : 'cu'}">${line.role === 'agent' ? 'AI' : '客户'}</span><div>${esc(line.text)}</div></div>`).join('');
     };
   });
+}
+
+async function blocklist() {
+  const data = await api('/api/admin/suppressions');
+  page('拒呼名单', '客户说不需要或别打了之后，号码写在这里。之后新建任务和启动前都会跳过，不能再进入待呼。', `
+    <div class="alert">拒呼一旦写入就会拦住再次外呼。本页不提供解除，避免误把拒绝过的号码打回去。</div>
+    <div class="card"><table><tr><th>号码</th><th>原因</th><th>时间（北京时间）</th></tr>
+      ${data.suppressions.map((row) => `<tr><td>${esc(row.phone)}</td><td>${esc(row.reason)}</td><td class="small">${esc(beijing(row.createdAt))}</td></tr>`).join('') || '<tr><td colspan="3">还没有拒呼号码</td></tr>'}
+    </table></div>`);
+}
+
+async function knowledge() {
+  page('知识库 / CRM', '外部知识库和完整 CRM 还没接。接待目前只用本机规则回复。', `
+    <div class="card"><h3>知识库 <span class="tag warn">待接入</span></h3><p>这里预留给话术知识库。当前不调用外部检索，也不会上传客户对话。</p></div>
+    <div class="card"><h3>客户档案 <span class="tag warn">待接入</span></h3><p>线索池只保留本次外呼产生的姓名、公司和意向。更深的 CRM 字段待接入。</p></div>`);
 }
 
 async function leads() {
@@ -213,6 +238,7 @@ async function inbox() {
   const first = data.threads[0];
   page('微信AI接待', '大模型未配置或未打开调用时，回复来自规则，不产生模型费用。', `
     <div class="card"><div class="tabs" id="th-tabs">${data.threads.map((thread) => `<button type="button" data-th="${thread.id}">${esc(thread.name)} · ${esc(thread.grade)}</button>`).join('') || '<span class="muted">还没有会话</span>'}</div>
+      <div class="btns"><button class="btn" id="handoff" type="button">转人工</button></div>
       <div id="msgs"></div>
       <div class="flex mt"><input id="say" style="flex:1" placeholder="输入客户的话"><button class="btn pr" id="send" type="button">发送</button></div>
     </div>`);
@@ -228,6 +254,11 @@ async function inbox() {
     if (!current) return;
     await api(`/api/admin/threads/${current}`, { method: 'POST', body: { text: $('#say').value } });
     $('#say').value = '';
+    draw(current);
+  };
+  $('#handoff').onclick = async () => {
+    if (!current) return;
+    await api(`/api/admin/threads/${current}/handoff`, { method: 'POST' });
     draw(current);
   };
 }

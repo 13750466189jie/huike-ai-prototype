@@ -101,13 +101,13 @@ function providerCatalog(env) {
       summary: 'FreeSWITCH ESL originate 到 SIP 中继。提交呼叫不等于客户已接听。逐句识别要另接音频桥，未接上时不会编造客户说话。'
     },
     {
-      id: 'aliyun-outboundbot',
-      implemented: false,
+      id: 'aliyun',
+      implemented: true,
       kind: 'managed',
-      configured: false,
-      placesRealCalls: false,
+      configured: Boolean(env.aliyun?.accessKeyId && env.aliyun?.accessKeySecret && env.aliyun?.regionId && env.aliyun?.instanceId),
+      placesRealCalls: true,
       liveRequired: true,
-      summary: '阿里云智能外呼的计费页已核对，但 CreateCampaign 的请求字段没有写进客户端，避免编造参数。'
+      summary: '阿里云智能外呼 OutboundBot 2025-11-11。测试连接只调用 ListInstances；CreateCampaign 仅在 OUTBOUND_LIVE=true 且后台启用后才会提交。'
     }
   ];
 }

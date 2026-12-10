@@ -21,7 +21,13 @@ const keyMaterial = env.encryptionKey || localKey();
 const db = openDatabase(databasePath);
 ensureAdmin(db, env.adminUser, env.adminPassword);
 ensureSeeds(db);
-env.admin = { db, key: deriveKey(keyMaterial), fetchImpl: env.fetchImpl, outboundLive: env.outboundLive };
+env.admin = {
+  db,
+  key: deriveKey(keyMaterial),
+  fetchImpl: env.fetchImpl,
+  outboundLive: env.outboundLive,
+  cookieSecure: process.env.COOKIE_SECURE === 'true'
+};
 
 const { server } = createApp(env);
 server.listen(env.port, env.host, async () => {
