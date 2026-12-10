@@ -155,20 +155,8 @@ export function openDatabase(file) {
   ensureColumn(db, 'calls', 'recording_url', 'recording_url TEXT');
   ensureColumn(db, 'threads', 'handoff', 'handoff INTEGER NOT NULL DEFAULT 0');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
-  backfillSuppressions(db);
   tightenDbPermissions(file);
   return db;
-}
-
-/** 把旧库里已经判成 D 的通话补进拒呼表。已有记录不覆盖，重复执行结果不变。 */
-export function backfillSuppressions(db) {
-  const rows = db.prepare(`SELECT id, phone, grade_reason, created_at FROM calls WHERE grade = 'D'`).all();
-  const find = db.prepare('SELECT phone FROM suppressions WHERE phone = ?');
-  const insert = db.prepare('INSERT INTO suppressions (phone, reason, source_call_id, created_at) VALUES (?, ?, ?, ?)');
-  for (const row of rows) {
-    if (!row.phone || find.get(row.phone)) continue;
-    insert.run(row.phone, row.grade_reason || '历史通话判定为拒呼', row.id, row.created_at || new Date().toISOString());
-  }
 }
 
 export function tightenDbPermissions(file) {

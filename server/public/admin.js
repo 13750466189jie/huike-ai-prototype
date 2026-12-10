@@ -122,6 +122,7 @@ async function contacts() {
       </div>
       <div class="fi"><label>同意依据</label><input id="c-ev" value="表单勾选同意电话联系"></div>
       <button class="btn pr" id="c-add" type="button">写入名单</button>
+      <a class="btn" href="/api/admin/contacts/export">导出明文号码</a>
       <p id="c-msg" class="small muted"></p>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>

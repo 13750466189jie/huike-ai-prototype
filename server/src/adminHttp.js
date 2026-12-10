@@ -158,13 +158,19 @@ export async function handleAdmin(req, res, ctx) {
       sendJson(res, 200, svc.dashboard(ctx.db));
       return true;
     }
+    if (req.method === 'GET' && url.pathname === '/api/admin/contacts/export') {
+      const csv = svc.exportContactsCsv(ctx.db, ctx.key);
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="contacts.csv"' });
+      res.end(csv);
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/admin/contacts') {
-      sendJson(res, 200, { contacts: svc.listContacts(ctx.db) });
+      sendJson(res, 200, { contacts: svc.listContacts(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/contacts') {
       const body = await readJson(req);
-      const result = svc.importContacts(ctx.db, body.rows || []);
+      const result = svc.importContacts(ctx.db, body.rows || [], ctx.key);
       sendJson(res, result.accepted.length ? 201 : 400, result);
       return true;
     }
@@ -184,7 +190,7 @@ export async function handleAdmin(req, res, ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/tasks') {
       const body = await readJson(req);
-      sendJson(res, 201, { task: svc.createTask(ctx.db, body) });
+      sendJson(res, 201, { task: svc.createTask(ctx.db, body, ctx.key) });
       return true;
     }
     const start = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/start$/);
@@ -198,30 +204,30 @@ export async function handleAdmin(req, res, ctx) {
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/suppressions') {
-      sendJson(res, 200, { suppressions: svc.listSuppressions(ctx.db) });
+      sendJson(res, 200, { suppressions: svc.listSuppressions(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/calls') {
-      sendJson(res, 200, { calls: svc.listCalls(ctx.db) });
+      sendJson(res, 200, { calls: svc.listCalls(ctx.db, ctx.key) });
       return true;
     }
     const call = url.pathname.match(/^\/api\/admin\/calls\/([^/]+)$/);
     if (req.method === 'GET' && call) {
-      sendJson(res, 200, { call: svc.getCall(ctx.db, decodeURIComponent(call[1])) });
+      sendJson(res, 200, { call: svc.getCall(ctx.db, decodeURIComponent(call[1]), ctx.key) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/leads') {
-      sendJson(res, 200, { leads: svc.listLeads(ctx.db) });
+      sendJson(res, 200, { leads: svc.listLeads(ctx.db, ctx.key) });
       return true;
     }
     const stage = url.pathname.match(/^\/api\/admin\/leads\/([^/]+)\/stage$/);
     if (req.method === 'POST' && stage) {
       const body = await readJson(req);
-      sendJson(res, 200, { lead: svc.setLeadStage(ctx.db, decodeURIComponent(stage[1]), body.stage) });
+      sendJson(res, 200, { lead: svc.setLeadStage(ctx.db, decodeURIComponent(stage[1]), body.stage, ctx.key) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/wecom') {
-      sendJson(res, 200, { queue: svc.listWecom(ctx.db) });
+      sendJson(res, 200, { queue: svc.listWecom(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/wecom/process') {

@@ -138,7 +138,7 @@ export function createApp(env) {
     if (!PRODUCTS.includes(body.product)) throw httpError(400, 'BAD_PRODUCT', '产品必须是：' + PRODUCTS.join('、'));
     const consent = requireConsent(body.consent);
     const phone = nationalMobile(body.to);
-    if (env.admin?.db && phoneIsSuppressed(env.admin.db, phone)) {
+    if (env.admin?.db && phoneIsSuppressed(env.admin.db, phone, env.admin.key)) {
       throw httpError(409, 'SUPPRESSED', '该号码在拒呼名单中，没有拨号');
     }
     if (provider !== 'mock' && body.customerTurns) {
@@ -194,7 +194,7 @@ export function createApp(env) {
           product: body.product,
           name: call.customerName,
           transcript: updated.transcript
-        });
+        }, env.admin.key);
       }
       return updated;
     }
@@ -283,7 +283,7 @@ export function createApp(env) {
         recording: recordingUrl ? { type: 'provider', url: recordingUrl } : call.recording
       });
       if (env.admin?.db && recordingUrl) {
-        persistCallOutcome(env.admin.db, { phone: call.phone, provider: 'yunfu', recordingUrl, product: call.product, name: call.customerName });
+        persistCallOutcome(env.admin.db, { phone: call.phone, provider: 'yunfu', recordingUrl, product: call.product, name: call.customerName }, env.admin.key);
       }
       return updated;
     }
@@ -303,7 +303,7 @@ export function createApp(env) {
         transcript: lines,
         product: call.product,
         name: call.customerName
-      });
+      }, env.admin.key);
     }
     return updated;
   }
@@ -328,7 +328,7 @@ export function createApp(env) {
             reason: graded?.reason || '',
             recordingUrl: read.recordingUrl,
             transcript: lines
-          });
+          }, env.admin.key);
           saved.push({ matched: false, stored: true, providerCallId: read.providerCallId, grade: graded?.grade || null });
         } else {
           saved.push({ matched: false, providerCallId: read.providerCallId });
@@ -356,7 +356,7 @@ export function createApp(env) {
           recordingUrl: read.recordingUrl,
           transcript: lines,
           product: found.product
-        });
+        }, env.admin.key);
       }
       saved.push({ matched: true, id: found.id, providerCallId: read.providerCallId, grade: graded?.grade || null });
     }

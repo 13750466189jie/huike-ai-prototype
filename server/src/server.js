@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, loadEnv } from './app.js';
 import { openDatabase, ensureAdmin, ensureSeeds } from './db.js';
 import { deriveKey } from './secrets.js';
+import { prepareDatabase } from './adminService.js';
 
 const env = loadEnv();
 if (!env.adminPassword) {
@@ -19,11 +20,13 @@ if (env.host !== '127.0.0.1' && env.host !== 'localhost' && !env.apiToken) {
 const databasePath = env.databasePath || fileURLToPath(new URL('../data/huike.sqlite', import.meta.url));
 const keyMaterial = env.encryptionKey || localKey();
 const db = openDatabase(databasePath);
+const key = deriveKey(keyMaterial);
+prepareDatabase(db, key);
 ensureAdmin(db, env.adminUser, env.adminPassword);
 ensureSeeds(db);
 env.admin = {
   db,
-  key: deriveKey(keyMaterial),
+  key,
   fetchImpl: env.fetchImpl,
   outboundLive: env.outboundLive,
   cookieSecure: process.env.COOKIE_SECURE === 'true'

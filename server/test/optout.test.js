@@ -4,9 +4,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.js';
-import { openDatabase, ensureAdmin, ensureSeeds, backfillSuppressions } from '../src/db.js';
+import { openDatabase, ensureAdmin, ensureSeeds } from '../src/db.js';
 import { deriveKey } from '../src/secrets.js';
-import { persistCallOutcome, importContacts, createTask, startTask, assertLoginAllowed, recordLoginFailure } from '../src/adminService.js';
+import { persistCallOutcome, importContacts, createTask, startTask, assertLoginAllowed, recordLoginFailure, phoneIsSuppressed, prepareDatabase, backfillSuppressions } from '../src/adminService.js';
 
 const consent = { granted: true, source: '表单留资', evidence: '表单勾选同意电话联系', grantedAt: '2026-12-01T02:00:00.000Z' };
 const csrf = { 'Content-Type': 'application/json', 'X-Huike-Request': '1' };
@@ -20,22 +20,23 @@ test('N1 云蝠话单、同步结果、FreeSWITCH 和阿里云的 D 都写入同
   const db = openDatabase(file);
   ensureAdmin(db, 'admin', 'test-pass-123');
   ensureSeeds(db);
+  const key = deriveKey('test-key-material');
   const recording = 'https://ai.telrobot.top/api/agent-api/download-voice?key=example';
   for (const provider of ['yunfu', 'freeswitch', 'aliyun']) {
     const phone = provider === 'yunfu' ? '13800138001' : provider === 'freeswitch' ? '13800138002' : '13800138003';
-    persistCallOutcome(db, { phone, provider, grade: 'D', reason: '客户要求停止呼叫', recordingUrl: recording, product: '票务系统' });
+    persistCallOutcome(db, { phone, provider, grade: 'D', reason: '客户要求停止呼叫', recordingUrl: recording, product: '票务系统' }, key);
   }
-  const suppressed = db.prepare('SELECT phone FROM suppressions ORDER BY phone').all().map((row) => row.phone);
-  assert.deepEqual(suppressed, ['13800138001', '13800138002', '13800138003']);
-  const stored = db.prepare('SELECT recording_url FROM calls WHERE phone = ?').get('13800138001');
+  for (const phone of ['13800138001', '13800138002', '13800138003']) assert.equal(phoneIsSuppressed(db, phone, key), true);
+  const stored = db.prepare('SELECT recording_url, phone FROM calls WHERE phone_hmac IS NOT NULL LIMIT 1').get();
   assert.equal(stored.recording_url, recording);
+  assert.equal(/^1[3-9]\d{9}$/.test(stored.phone), false);
 
   let called = 0;
   const app = createApp({
     outboundLive: true,
     apiToken: '',
     fetchImpl: async () => { called += 1; throw new Error('不应拨号'); },
-    admin: { db, key: deriveKey('test-key-material'), fetchImpl: async () => { called += 1; throw new Error('不应拨号'); }, outboundLive: true },
+    admin: { db, key, fetchImpl: async () => { called += 1; throw new Error('不应拨号'); }, outboundLive: true },
     yunfu: { baseUrl: 'http://127.0.0.1:9', apiKey: 'k', channelId: 'channel-1' },
     yunfuTask: { baseUrl: 'http://127.0.0.1:9', authorization: 'Bearer t', userId: 'u', taskId: 't', webhookToken: 'whsec' },
     freeswitch: { host: '127.0.0.1', port: '8021', password: 'x', gateway: 'gw', callerId: '', socketTarget: '', audioForkUrl: '' }
@@ -68,10 +69,8 @@ test('N1 云蝠话单、同步结果、FreeSWITCH 和阿里云的 D 都写入同
       })
     });
     assert.equal(hook.status, 200);
-    const fromCallback = db.prepare('SELECT phone, reason FROM suppressions WHERE phone = ?').get('13800138009');
-    assert.ok(fromCallback);
-    assert.match(fromCallback.reason, /停止|拒呼|拒绝/);
-    const audio = db.prepare('SELECT recording_url FROM calls WHERE phone = ?').get('13800138009');
+    assert.equal(phoneIsSuppressed(db, '13800138009', key), true);
+    const audio = db.prepare('SELECT recording_url FROM calls WHERE phone_hmac = ?').get((await import('../src/phoneVault.js')).phoneHmac('13800138009', key));
     assert.equal(audio.recording_url, recording);
   } finally {
     await new Promise((resolve) => app.server.close(resolve));
@@ -80,21 +79,19 @@ test('N1 云蝠话单、同步结果、FreeSWITCH 和阿里云的 D 都写入同
 
 test('N2 同一任务里的重复号码只保留一条待呼，拨号前会再次确认拒呼', async () => {
   const db = openDatabase(dbPath());
+  const key = deriveKey('test-key-material');
   ensureSeeds(db);
   const first = importContacts(db, [
     { name: '甲', phone: '13800138111', product: '电商商城', consent },
     { name: '甲重复', phone: '13800138111', product: '电商商城', consent }
-  ]);
+  ], key);
   assert.equal(first.accepted.length, 1);
   assert.match(first.rejected[0].reason, /重复/);
-  const again = importContacts(db, [{ name: '乙', phone: '13800138111', product: '电商商城', consent }]);
+  const again = importContacts(db, [{ name: '乙', phone: '13800138111', product: '电商商城', consent }], key);
   assert.equal(again.accepted.length, 0);
 
-  const a = importContacts(db, [{ name: 'A', phone: '13800138222', product: '电商商城', consent }]).accepted[0];
-  const idB = crypto.randomUUID();
-  db.prepare(`INSERT INTO contacts (id, name, company, phone, product, consent_source, consent_evidence, consent_at, created_at)
-    VALUES (?, 'B', '', '13800138222', '电商商城', '表单留资', '表单勾选同意电话联系', '2026-12-01T02:00:00.000Z', ?)`).run(idB, new Date().toISOString());
-  const task = createTask(db, { name: '重复', product: '电商商城', provider: 'drill', concurrency: 2, windowStart: '00:00', windowEnd: '23:59', contactIds: [db.prepare('SELECT id FROM contacts WHERE name = ?').get('A').id, idB] });
+  const a = importContacts(db, [{ name: 'A', phone: '13800138222', product: '电商商城', consent }], key).accepted[0];
+  const task = createTask(db, { name: '重复', product: '电商商城', provider: 'drill', concurrency: 2, windowStart: '00:00', windowEnd: '23:59', contactIds: [a.id, a.id] }, key);
   assert.equal(task.items.pending, 1);
   assert.equal(task.items.duplicate, 1);
   assert.ok(a);
@@ -113,8 +110,8 @@ test('N2 同一任务里的重复号码只保留一条待呼，拨号前会再�
   db.prepare(`INSERT INTO task_items (id, task_id, contact_id, status) VALUES (?, ?, ?, 'pending')`).run(crypto.randomUUID(), taskId, id1);
   db.prepare(`INSERT INTO task_items (id, task_id, contact_id, status) VALUES (?, ?, ?, 'pending')`).run(crypto.randomUUID(), taskId, id2);
   db.prepare(`UPDATE integrations SET fields_json = ? WHERE id = 'drill'`).run(JSON.stringify({ defaultTurns: '别打了' }));
-  await startTask(db, deriveKey('test-key-material'), taskId, { outboundLive: false, fetch: async () => { throw new Error('不应拨号'); } });
-  const dialed = db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE phone = ? AND grade = 'D'`).get(phone);
+  await startTask(db, key, taskId, { outboundLive: false, fetch: async () => { throw new Error('不应拨号'); } });
+  const dialed = db.prepare('SELECT COUNT(*) AS n FROM calls WHERE phone_hmac = ? AND grade = ?').get((await import('../src/phoneVault.js')).phoneHmac(phone, key), 'D');
   assert.equal(dialed.n, 1);
   const stillPending = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'pending'`).get(taskId);
   assert.equal(stillPending.n, 0);
@@ -123,19 +120,19 @@ test('N2 同一任务里的重复号码只保留一条待呼，拨号前会再�
 test('N3 启动时把历史 D 通话补进拒呼表，重复执行不新增', () => {
   const file = dbPath();
   const db = openDatabase(file);
+  const key = deriveKey('test-key-material');
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO calls (id, name, company, phone, product, provider, status, grade, grade_reason, transcript_json, recommend_wecom, real_call, created_at)
     VALUES (?, '旧客户', '', '13800138333', '票务系统', 'drill', 'completed', 'D', '客户要求停止呼叫', '[]', 0, 0, ?)`).run(id, '2026-12-01T00:00:00.000Z');
-  db.prepare('DELETE FROM suppressions WHERE phone = ?').run('13800138333');
-  backfillSuppressions(db);
-  const once = db.prepare('SELECT COUNT(*) AS n FROM suppressions WHERE phone = ?').get('13800138333');
-  assert.equal(once.n, 1);
-  backfillSuppressions(db);
-  const twice = db.prepare('SELECT COUNT(*) AS n FROM suppressions WHERE phone = ?').get('13800138333');
-  assert.equal(twice.n, 1);
+  prepareDatabase(db, key);
+  assert.equal(phoneIsSuppressed(db, '13800138333', key), true);
+  const once = db.prepare('SELECT COUNT(*) AS n FROM suppressions').get().n;
+  backfillSuppressions(db, key);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM suppressions').get().n, once);
   const reopened = openDatabase(file);
-  const afterRestart = reopened.prepare('SELECT COUNT(*) AS n FROM suppressions WHERE phone = ?').get('13800138333');
-  assert.equal(afterRestart.n, 1);
+  prepareDatabase(reopened, key);
+  assert.equal(phoneIsSuppressed(reopened, '13800138333', key), true);
+  assert.equal(reopened.prepare('SELECT COUNT(*) AS n FROM suppressions').get().n, once);
 });
 
 test('登录锁定写在数据库里，新开连接仍然有效', () => {
