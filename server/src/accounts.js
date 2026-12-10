@@ -45,12 +45,10 @@ export function assertAny(user, perms) {
 const AUDIT_KEEP_DAYS = 180;
 const AUDIT_KEEP_MIN = 10000;
 const LOGIN_FAIL_KEEP = 5000;
-const USERNAME_RE = /^[A-Za-z0-9_\u4e00-\u9fa5]{2,32}$/;
-
-/** 登录失败日志里的用户名。过长或像密码时只留前两位。 */
-export function loginAuditName(name) {
+/** 登录失败日志里的用户名。账号表里没有这个人时只留前两位。 */
+export function loginAuditName(name, known) {
   const text = String(name ?? '');
-  if (text.length > 64 || !USERNAME_RE.test(text)) return `${text.slice(0, 2)}***`;
+  if (!known) return `${text.slice(0, 2)}***`;
   return text;
 }
 

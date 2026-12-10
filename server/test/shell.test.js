@@ -20,7 +20,7 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
   ensureAdmin(db, 'admin', 'test-pass-123');
   ensureSeeds(db);
   db.prepare(`INSERT INTO leads (id, name, company, phone, product, grade, stage, created_at, assignee_id, note)
-    VALUES ('lead-1', '宽表客户', '公司', '13800138000', '票务系统', 'A', '新线索', '2026-12-01T00:00:00.000Z', '', '跟进备注')`).run();
+    VALUES ('lead-1', '宽表客户', '公司', '13800138000', '票务系统', 'A', '新线索', '2026-12-01T00:00:00.000Z', '', '这是一段很长的跟进备注，应该单行省略，不能竖着排下来挡住后面的按钮')`).run();
   const app = createApp({
     outboundLive: false,
     apiToken: '',
@@ -76,9 +76,25 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.waitForSelector('#view table.fit');
     const fits = await wide.locator('#view .card').first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
     assert.equal(fits, true);
+    const noteStyle = await wide.locator('[data-open-note]').evaluate((el) => ({
+      whiteSpace: getComputedStyle(el).whiteSpace,
+      singleLine: el.scrollHeight <= el.clientHeight + 2
+    }));
+    assert.equal(noteStyle.whiteSpace, 'nowrap');
+    assert.equal(noteStyle.singleLine, true);
+    assert.equal(await wide.locator('.lead-time').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
     await wide.click('[data-open-note]');
-    const note = await wide.locator('.note-editor textarea').boundingBox();
-    assert.ok(note.width >= 240);
+    const overlap = await wide.evaluate(() => {
+      const editor = document.querySelector('.note-editor').getBoundingClientRect();
+      const hits = (selector) => {
+        const node = document.querySelector(selector);
+        if (!node) return false;
+        const box = node.getBoundingClientRect();
+        return editor.left < box.right - 1 && editor.right > box.left + 1 && editor.top < box.bottom - 1 && editor.bottom > box.top + 1;
+      };
+      return hits('[data-stage]') || hits('[data-assign]');
+    });
+    assert.equal(overlap, false);
     const scroll = await wide.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(scroll <= 1280 + 2);
     const navText = await wide.locator('#nav').innerText();
@@ -114,6 +130,17 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     assert.equal(form.evidence, '');
     assert.equal(form.type, 'datetime-local');
     assert.equal(form.source, 'SELECT');
+    await wide.fill('#c-name', '李总');
+    await wide.fill('#c-phone', '13900139001');
+    await wide.selectOption('#c-src', '表单留资');
+    await wide.fill('#c-ev', '表单勾选同意电话联系');
+    await wide.click('#c-add');
+    await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('写入 1 条'));
+    await wide.waitForTimeout(1000);
+    await wide.click('#nav a[href="#/tasks"]');
+    await wide.waitForSelector('#view h1');
+    await wide.click('#nav a[href="#/contacts"]');
+    await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('写入 1 条'));
     await wide.waitForFunction(() => document.body.innerText.includes('2026-12-01 10:00 北京时间'));
     assert.equal(/T\d{2}:\d{2}|Z/.test(await wide.locator('#view').innerText()), false);
     const shotDir = process.env.HUIKE_SCREENSHOT_DIR || tmpdir();

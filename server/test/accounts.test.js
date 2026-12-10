@@ -229,17 +229,16 @@ test('登录失败最多 5000 条，同一 IP 每分钟最多 20 条', () => {
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录失败' AND detail = 'IP 8.8.8.8'`).get().n, 20);
 });
 
-test('登录失败里过长或像密码的用户名只留前两位', () => {
-  assert.equal(loginAuditName('admin'), 'admin');
-  assert.equal(loginAuditName('张三'), '张三');
-  assert.equal(loginAuditName('x'.repeat(70)), 'xx***');
-  assert.equal(loginAuditName('Secret-Pass-99'), 'Se***');
+test('登录失败里不存在的用户名一律只留前两位', () => {
+  assert.equal(loginAuditName('admin', true), 'admin');
+  assert.equal(loginAuditName('seat99', false), 'se***');
+  assert.equal(loginAuditName('张三', false), '张三***');
   const db = openDatabase(file());
   ensureAdmin(db, 'admin', 'test-pass-123');
   recordLoginFailure(db, '1.1.1.1', 'admin');
-  recordLoginFailure(db, '1.1.1.2', 'x'.repeat(70));
+  recordLoginFailure(db, '1.1.1.2', 'seat99');
   recordLoginFailure(db, '1.1.1.3', 'Secret-Pass-99');
   const names = db.prepare(`SELECT username, detail FROM audit_logs WHERE action = '登录失败' ORDER BY detail`).all();
-  assert.deepEqual(names.map((row) => row.username), ['admin', 'xx***', 'Se***']);
-  assert.equal(names.some((row) => /Secret-Pass|xxxxx/.test(`${row.username} ${row.detail}`)), false);
+  assert.deepEqual(names.map((row) => row.username), ['admin', 'se***', 'Se***']);
+  assert.equal(names.some((row) => /seat99|Secret-Pass/.test(`${row.username} ${row.detail}`)), false);
 });

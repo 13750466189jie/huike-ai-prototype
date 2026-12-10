@@ -166,7 +166,8 @@ export async function handleAdmin(req, res, ctx) {
     if (req.method === 'POST' && url.pathname === '/api/admin/contacts') {
       accounts.assertPerm(admin, 'contacts.write');
       const body = await readJson(req);
-      const result = svc.importContacts(ctx.db, body.rows || [], ctx.key);
+      const rows = typeof body.csv === 'string' ? svc.parseContactCsv(body.csv) : (body.rows || []);
+      const result = svc.importContacts(ctx.db, rows, ctx.key);
       svc.recordImport(ctx.db, admin, result);
       sendJson(res, result.accepted.length ? 201 : 400, result);
       return true;

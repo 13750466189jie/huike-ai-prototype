@@ -47,10 +47,21 @@ export function recordLoginFailure(db, ip, username, action = '登录失败') {
   db.prepare(`INSERT INTO login_lockouts (lock_key, fails_json, locked_until) VALUES (?, ?, ?)
     ON CONFLICT(lock_key) DO UPDATE SET fails_json = excluded.fails_json, locked_until = excluded.locked_until`).run(key, JSON.stringify(fails), lockedUntil);
   const where = `IP ${ip || 'unknown'}`;
-  const shown = loginAuditName(username);
+  const shown = loginAuditName(username, accountKnown(db, username));
   if (action !== '登录失败' || !loginFailureRateLimited(db, ip)) audit(db, { username: shown }, action, where);
   if (lockedUntil > now) audit(db, { username: shown }, '锁定', where);
   return lockedUntil > now;
+}
+
+function accountKnown(db, username) {
+  const name = String(username || '');
+  if (!name) return false;
+  for (const table of ['users', 'admins']) {
+    try {
+      if (db.prepare(`SELECT 1 AS ok FROM ${table} WHERE username = ?`).get(name)) return true;
+    } catch { /* 旧库可能还没有这张表 */ }
+  }
+  return false;
 }
 
 export function clearLoginFailures(db, ip, username) {
@@ -258,7 +269,8 @@ export function importContacts(db, rows, key) {
   const seen = new Set();
   const insert = db.prepare(`INSERT OR IGNORE INTO contacts (id, name, company, phone, phone_hmac, product, consent_source, consent_evidence, consent_at, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of rows || []) {
+  (rows || []).forEach((row, index) => {
+    const line = Number(row.line) || index + 1;
     try {
       if (!PRODUCTS.includes(row.product)) throw httpError(400, 'BAD_PRODUCT', '产品不在四条产品线里');
       const phone = nationalMobile(row.phone);
@@ -270,10 +282,60 @@ export function importContacts(db, rows, key) {
       seen.add(phone);
       accepted.push({ id, phone: maskPhone(phone) });
     } catch (err) {
-      rejected.push({ phone: String(row.phone || ''), reason: err.message });
+      rejected.push({ phone: String(row.phone || ''), line, reason: `第 ${line} 行：${err.message}` });
     }
-  }
+  });
   return { accepted, rejected };
+}
+
+export function parseContactCsv(text) {
+  const table = parseCsv(text);
+  if (!table.length) return [];
+  const header = table[0].map((cell) => cell.trim());
+  const index = (name) => header.indexOf(name);
+  const columns = ['姓名', '公司', '手机号', '产品', '同意来源', '同意依据', '同意时间'];
+  if (columns.some((name) => index(name) < 0)) throw httpError(400, 'BAD_CSV', '第 1 行：CSV 表头需要包含姓名、公司、手机号、产品、同意来源、同意依据、同意时间');
+  const rows = [];
+  for (let i = 1; i < table.length; i += 1) {
+    const row = table[i];
+    if (!row.some((cell) => String(cell).trim())) continue;
+    rows.push({
+      line: i + 1,
+      name: row[index('姓名')] || '',
+      company: row[index('公司')] || '',
+      phone: row[index('手机号')] || '',
+      product: row[index('产品')] || '',
+      consent: {
+        granted: true,
+        source: row[index('同意来源')] || '',
+        evidence: row[index('同意依据')] || '',
+        grantedAt: row[index('同意时间')] || ''
+      }
+    });
+  }
+  return rows;
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  const source = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') { cell += '"'; i += 1; }
+        else quoted = false;
+      } else cell += char;
+    } else if (char === '"') quoted = true;
+    else if (char === ',') { row.push(cell); cell = ''; }
+    else if (char === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (char !== '\r') cell += char;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows;
 }
 
 export function recordImport(db, user, result) {
@@ -282,10 +344,10 @@ export function recordImport(db, user, result) {
 
 export function exportContactsCsv(db, key) {
   prepareDatabase(db, key);
-  const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_at FROM contacts ORDER BY created_at').all();
-  const lines = ['姓名,公司,手机号,产品,同意来源,同意时间'];
+  const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_evidence, consent_at FROM contacts ORDER BY created_at').all();
+  const lines = ['姓名,公司,手机号,产品,同意来源,同意依据,同意时间'];
   for (const row of rows) {
-    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, formatBeijing(row.consent_at)].map(csvCell).join(','));
+    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_evidence, formatBeijing(row.consent_at)].map(csvCell).join(','));
   }
   return lines.join('\n');
 }

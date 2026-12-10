@@ -5,23 +5,56 @@ function httpError(message) {
   return err;
 }
 
-const HAS_ZONE = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
-const WALL = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/;
+const WALL = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+const ISO_Z = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?Z$/i;
+const ISO_BEIJING = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\+08:00$/;
 
-/** 同意时间：ISO 按绝对时间，没有时区的「YYYY-MM-DD HH:mm」按北京时间。结果是 UTC ISO。 */
+function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function fieldsOk(year, month, day, hour, minute, second = 0) {
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > daysInMonth(year, month)) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+  return true;
+}
+
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+/** 只接受「YYYY-MM-DD HH:mm」（北京时间）和带 Z 或 +08:00 的 ISO。非法日期不会被进位改写。 */
 export function parseConsentTime(input, now = Date.now()) {
   const text = String(input ?? '').trim();
   if (!text) throw httpError('同意时间不能为空');
-  let ms;
   const wall = text.match(WALL);
-  if (wall && !HAS_ZONE.test(text)) {
-    ms = Date.UTC(Number(wall[1]), Number(wall[2]) - 1, Number(wall[3]), Number(wall[4]) - 8, Number(wall[5]), Number(wall[6] || 0));
-  } else {
-    ms = Date.parse(text);
-  }
-  if (!Number.isFinite(ms)) throw httpError('同意时间不正确');
+  const zulu = text.match(ISO_Z);
+  const beijing = text.match(ISO_BEIJING);
+  const match = wall || zulu || beijing;
+  if (!match) throw httpError('同意时间不正确');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] || 0);
+  if (!fieldsOk(year, month, day, hour, minute, second)) throw httpError('同意时间不正确');
+  const offsetHours = zulu ? 0 : 8;
+  const ms = Date.UTC(year, month - 1, day, hour - offsetHours, minute, second);
+  const back = zulu ? formatUtc(ms) : formatBeijing(new Date(ms).toISOString());
+  const expected = zulu
+    ? `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`
+    : `${match[1]}-${match[2]}-${match[3]} ${pad(hour)}:${pad(minute)}`;
+  if (back !== expected) throw httpError('同意时间不正确');
   if (ms > now) throw httpError('同意时间不能晚于当前时间');
   return new Date(ms).toISOString();
+}
+
+function formatUtc(ms) {
+  const date = new Date(ms);
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
 }
 
 export function formatBeijing(iso) {
