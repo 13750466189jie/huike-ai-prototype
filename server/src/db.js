@@ -157,7 +157,13 @@ export function openDatabase(file) {
   db.exec('PRAGMA secure_delete = ON');
   db.exec(SCHEMA);
   ensureColumn(db, 'calls', 'recording_url', 'recording_url TEXT');
+  ensureColumn(db, 'calls', 'provider_task_id', 'provider_task_id TEXT');
+  ensureColumn(db, 'calls', 'provider_call_id', 'provider_call_id TEXT');
+  ensureColumn(db, 'calls', 'provider_intention', 'provider_intention TEXT');
+  ensureColumn(db, 'calls', 'synced_at', 'synced_at TEXT');
+  ensureColumn(db, 'tasks', 'provider_task_id', 'provider_task_id TEXT');
   ensureColumn(db, 'threads', 'handoff', 'handoff INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_provider_call ON calls(provider, provider_call_id) WHERE provider_call_id IS NOT NULL');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
   tightenDbPermissions(file);
   return db;

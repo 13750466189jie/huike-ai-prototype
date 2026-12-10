@@ -144,6 +144,12 @@ export async function handleAdmin(req, res, ctx) {
       accounts.audit(ctx.db, admin, '改平台配置', decodeURIComponent(save[1]));
       return true;
     }
+    const options = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/options$/);
+    if (req.method === 'POST' && options) {
+      accounts.assertPerm(admin, 'settings.write');
+      sendJson(res, 200, await svc.loadSaasOptions(ctx.db, ctx.key, deps));
+      return true;
+    }
     const test = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/test$/);
     if (req.method === 'POST' && test) {
       accounts.assertPerm(admin, 'settings.write');
@@ -213,7 +219,7 @@ export async function handleAdmin(req, res, ctx) {
     const pause = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/pause$/);
     if (req.method === 'POST' && pause) {
       accounts.assertPerm(admin, 'tasks.write');
-      const task = svc.pauseTask(ctx.db, decodeURIComponent(pause[1]));
+      const task = await svc.pauseTask(ctx.db, ctx.key, decodeURIComponent(pause[1]), deps);
       svc.recordTask(ctx.db, admin, '暂停任务', task);
       sendJson(res, 200, { task });
       return true;

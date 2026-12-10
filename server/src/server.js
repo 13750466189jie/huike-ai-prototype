@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, loadEnv } from './app.js';
 import { openDatabase, ensureAdmin, ensureSeeds } from './db.js';
 import { deriveKey } from './secrets.js';
-import { prepareDatabase } from './adminService.js';
+import { prepareDatabase, syncSaasCalls } from './adminService.js';
 
 const env = loadEnv();
 if (!env.adminPassword) {
@@ -55,6 +55,12 @@ server.listen(env.port, env.host, async () => {
     const bridge = await startAudioBridge({ port: Number(process.env.AUDIO_BRIDGE_PORT), host: '127.0.0.1', asrConfigured: false });
     console.log(`音频桥 ${bridge.url} （未配置 ASR 时不把语音猜成文字）`);
   }
+  const poll = setInterval(() => {
+    syncSaasCalls(db, key, { fetch: env.fetchImpl }).catch(() => {
+      console.error('云蝠话单同步失败');
+    });
+  }, 30_000);
+  poll.unref();
 });
 
 function localKey() {

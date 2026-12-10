@@ -41,6 +41,23 @@ export const INTEGRATIONS = [
     ]
   },
   {
+    id: 'yunfu-saas-mcp',
+    name: '云蝠旧版 SaaS（MCP）',
+    group: '线路',
+    placesCalls: true,
+    help: '旧版 SaaS 只提供 MCP。测试连接只读授权和余额，不建任务、不导号。真实拨号还要打开 OUTBOUND_LIVE，并有余额和线路。',
+    fields: [
+      { key: 'mcpUrl', label: 'MCP 地址', placeholder: 'https://ai.telrobot.top/cli/mcp', required: true },
+      { key: 'apiKey', label: '接口密钥', secret: true, presenceOnly: true, required: true },
+      { key: 'keyExpiresAt', label: '密钥到期日', placeholder: '2026-06-01' },
+      { key: 'lineId', label: '线路 ID', placeholder: '从云蝠读取后填入' },
+      { key: 'extension', label: '话术 ID', placeholder: '从云蝠读取后填入' },
+      { key: 'dialTimeId', label: '呼叫时间组', placeholder: '22259' },
+      { key: 'pollSeconds', label: '轮询间隔（秒）', placeholder: '60' },
+      { key: 'intentionMap', label: '意向映射', placeholder: 'A=A\nB=B\nC=C' }
+    ]
+  },
+  {
     id: 'freeswitch',
     name: 'FreeSWITCH / SIP',
     group: '线路',
@@ -128,7 +145,7 @@ export function publicIntegration(defn, row, secrets) {
   const fields = {};
   const secretMasks = {};
   for (const field of defn.fields) {
-    if (field.secret) secretMasks[field.key] = secrets[field.key] ? { set: true, mask: maskOf(secrets[field.key]) } : { set: false, mask: '' };
+    if (field.secret) secretMasks[field.key] = secrets[field.key] ? { set: true, mask: field.presenceOnly ? '已填写' : maskOf(secrets[field.key]) } : { set: false, mask: '' };
     else fields[field.key] = row.fields[field.key] || '';
   }
   const missing = defn.fields.filter((field) => field.required).some((field) => {
@@ -146,7 +163,7 @@ export function publicIntegration(defn, row, secrets) {
     enabled: row.enabled,
     fields,
     secrets: secretMasks,
-    fieldDefs: defn.fields.map((field) => ({ key: field.key, label: field.label, secret: Boolean(field.secret), required: Boolean(field.required), placeholder: field.placeholder || '' })),
+    fieldDefs: defn.fields.map((field) => ({ key: field.key, label: field.label, secret: Boolean(field.secret), presenceOnly: Boolean(field.presenceOnly), required: Boolean(field.required), placeholder: field.placeholder || '' })),
     status,
     testMessage: row.lastTestMessage || '',
     testedAt: row.lastTestAt || ''

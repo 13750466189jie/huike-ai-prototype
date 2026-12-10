@@ -189,6 +189,7 @@ async function dashboard() {
   const rows = [['名单', data.contacts], ['通话', data.calls], ['接通完成', data.connected], ['A级', data.gradeA], ['B级', data.gradeB], ['线索', data.leads], ['加微待发', data.wecomWaiting]];
   const max = Math.max(...rows.map((row) => row[1]), 1);
   page('数据看板', '数字来自本机数据库。真实拨号关闭时，这里的通话是演练线路生成的，没有打到手机。', `
+    ${data.keyWarning ? `<div class="alert">${esc(data.keyWarning)}</div>` : ''}
     <div class="alert info">真实外呼次数：${data.realCalls}。演练和未配置线路都不会产生话费。</div>
     <div class="grid g4">
       <div class="kpi ns"><div class="l">A/B 线索</div><div class="v">${data.gradeA + data.gradeB}</div><div class="d">A ${data.gradeA} · B ${data.gradeB}</div></div>
@@ -288,7 +289,7 @@ async function tasks() {
     <div class="card"><div class="grid g4">
       <div class="fi"><label>任务名</label><input id="t-name" placeholder="例如票务邀约演练"></div>
       <div class="fi"><label>产品</label><select id="t-prod"><option>票务系统</option><option>电商商城</option><option>多业态系统</option><option>软件定制开发</option></select></div>
-      <div class="fi"><label>线路</label><select id="t-line"><option value="drill">本地演练</option><option value="yunfu">云蝠新平台</option><option value="yunfu-task">云蝠旧版任务</option><option value="freeswitch">FreeSWITCH</option><option value="aliyun">阿里云智能外呼</option></select></div>
+      <div class="fi"><label>线路</label><select id="t-line"><option value="drill">本地演练</option><option value="yunfu">云蝠新平台</option><option value="yunfu-task">云蝠旧版任务</option><option value="yunfu-saas-mcp">云蝠旧版 SaaS（MCP）</option><option value="freeswitch">FreeSWITCH</option><option value="aliyun">阿里云智能外呼</option></select></div>
       <div class="fi"><label>并发</label><input id="t-con" value="2"></div>
       <div class="fi"><label>开始</label><input id="t-a" value="00:00"></div>
       <div class="fi"><label>结束</label><input id="t-b" value="23:59"></div>
@@ -547,13 +548,15 @@ async function settings() {
     <div class="cfg-grid">${data.integrations.map((item) => card(item)).join('')}</div>`);
   document.querySelectorAll('[data-save]').forEach((btn) => { btn.onclick = () => saveCard(btn.dataset.save); });
   document.querySelectorAll('[data-test]').forEach((btn) => { btn.onclick = () => testCard(btn.dataset.test); });
+  document.querySelectorAll('[data-load]').forEach((btn) => { btn.onclick = () => loadSaas(btn.dataset.load); });
 }
 
 function card(item) {
   const fields = item.fieldDefs.map((field) => {
     if (field.secret) {
       const secret = item.secrets[field.key] || { set: false, mask: '' };
-      return `<div class="fi"><label>${esc(field.label)}${field.required ? ' *' : ''}</label><input data-secret="${esc(field.key)}" placeholder="${secret.set ? esc(secret.mask) : esc(field.placeholder || '未设置')}" autocomplete="off"></div>`;
+      const hint = field.presenceOnly ? (secret.set ? '已填写' : '未填写') : (secret.set ? secret.mask : (field.placeholder || '未设置'));
+      return `<div class="fi"><label>${esc(field.label)}${field.required ? ' *' : ''}</label><input data-secret="${esc(field.key)}" placeholder="${esc(hint)}" autocomplete="off">${field.presenceOnly ? `<span class="small muted">${secret.set ? '已填写' : '未填写'}</span>` : ''}</div>`;
     }
     return `<div class="fi"><label>${esc(field.label)}${field.required ? ' *' : ''}</label><input data-field="${esc(field.key)}" value="${esc(item.fields[field.key] || '')}" placeholder="${esc(field.placeholder || '')}"></div>`;
   }).join('');
@@ -561,7 +564,7 @@ function card(item) {
     <p class="small muted">${esc(item.help)}</p>
     <label class="small"><input type="checkbox" data-enabled ${item.enabled ? 'checked' : ''}> 启用</label>
     ${fields}
-    <div class="btns"><button class="btn" type="button" data-save="${esc(item.id)}">保存</button><button class="btn pr" type="button" data-test="${esc(item.id)}">测试连接</button></div>
+    <div class="btns"><button class="btn" type="button" data-save="${esc(item.id)}">保存</button><button class="btn pr" type="button" data-test="${esc(item.id)}">测试连接</button>${item.id === 'yunfu-saas-mcp' ? '<button class="btn" type="button" data-load="yunfu-saas-mcp">从云蝠读取</button>' : ''}</div>
     <p class="small" data-msg>${esc(item.testMessage || '')}</p></div>`;
 }
 
@@ -574,6 +577,21 @@ async function saveCard(id) {
   try {
     await api(`/api/admin/integrations/${id}`, { method: 'PUT', body: { enabled: root.querySelector('[data-enabled]').checked, fields, secrets } });
     settings();
+  } catch (err) { showError(err); }
+}
+
+async function loadSaas(id) {
+  const root = document.getElementById(`card-${id}`);
+  try {
+    const data = await api(`/api/admin/integrations/${id}/options`, { method: 'POST' });
+    const line = root.querySelector('[data-field="lineId"]');
+    const script = root.querySelector('[data-field="extension"]');
+    const dial = root.querySelector('[data-field="dialTimeId"]');
+    if (line && data.lines[0] && !line.value) line.value = data.lines[0].id;
+    if (script && data.scripts[0] && !script.value) script.value = data.scripts[0].id;
+    if (dial && data.dialTimes[0] && !dial.value) dial.value = data.dialTimes[0].id;
+    const msg = root.querySelector('[data-msg]');
+    if (msg) msg.textContent = `线路 ${data.lines.length} 条，话术 ${data.scripts.length} 个。只读，没有拨号。`;
   } catch (err) { showError(err); }
 }
 

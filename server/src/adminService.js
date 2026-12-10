@@ -12,6 +12,10 @@ import { buildListInstancesRequest, buildCreateCampaignParams, signRpc } from '.
 import { connectEsl, originateCall } from './providers/freeswitch.js';
 import { dialYunfu } from './providers/yunfuVoice.js';
 import { importTaskNumber } from './providers/yunfuTask.js';
+import {
+  accountBalance, checkPermissions, extractRecords, initOptions, launchSaasOutbound, listRecords,
+  mapIntention, permissionCount, readAccount, readInitData, recordIdentity, stopTask
+} from './providers/yunfuSaasMcp.js';
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -149,7 +153,7 @@ export function saveIntegration(db, key, id, body) {
   for (const field of defn.fields) {
     if (field.secret) {
       const value = incomingSecrets[field.key];
-      if (typeof value === 'string' && value.trim() && !value.startsWith('••••')) secrets[field.key] = value.trim();
+      if (typeof value === 'string' && value.trim() && !value.startsWith('••••') && value !== '已填写') secrets[field.key] = value.trim();
     } else if (Object.prototype.hasOwnProperty.call(incomingFields, field.key)) {
       fields[field.key] = String(incomingFields[field.key] ?? '');
     }
@@ -176,8 +180,9 @@ export async function testIntegration(db, key, id, deps) {
     return { status: '连接正常', message };
   } catch (err) {
     const message = err.message || '连接失败';
-    rememberTest(db, id, '失败', message);
-    return { status: '失败', message };
+    const status = err.code === 'KEY_INVALID' ? '密钥失效' : '失败';
+    rememberTest(db, id, status, message);
+    return { status, message };
   }
 }
 
@@ -234,6 +239,13 @@ async function ping(id, row, deps) {
     } finally {
       client.socket.end();
     }
+  }
+  if (id === 'yunfu-saas-mcp') {
+    const opts = { mcpUrl: row.fields.mcpUrl, apiKey: row.secrets.apiKey, fetchImpl: deps.fetch };
+    const perms = await checkPermissions(opts);
+    const account = await readAccount(opts);
+    const init = await readInitData(opts);
+    return `已连接，授权 ${permissionCount(perms)} 项，余额 ${accountBalance(account)} 元，线路 ${initOptions(init).lines.length} 条。没有建任务，也没有拨号。`;
   }
   if (id === 'aliyun') {
     const request = buildListInstancesRequest({
@@ -531,22 +543,40 @@ export async function startTask(db, key, id, deps) {
   }
   const note = blockedNow ? `启动前又排除拒呼号码 ${blockedNow} 个。` : (row.note || '');
   db.prepare(`UPDATE tasks SET status = 'running', note = ? WHERE id = ?`).run(note, id);
+  if (row.provider === 'yunfu-saas-mcp') {
+    const card = integrationRow(db, key, 'yunfu-saas-mcp');
+    if (!deps.outboundLive || !card.enabled) {
+      await runLocalDrill(db, key, row, deps);
+      const why = !deps.outboundLive
+        ? '真实拨号未开启（OUTBOUND_LIVE 不是 true）。已改走本地演练，没有调用云蝠写工具。'
+        : '云蝠卡片未启用。已改走本地演练，没有调用云蝠写工具。';
+      db.prepare(`UPDATE tasks SET note = ? WHERE id = ?`).run(why, id);
+      return getTask(db, id);
+    }
+    await startYunfuSaas(db, key, row, deps);
+    return getTask(db, id);
+  }
   if (row.provider !== 'drill') {
     if (!deps.outboundLive) {
-      const note = '真实拨号未开启（OUTBOUND_LIVE 不是 true）。号码已挂在任务上，没有向供应商发请求。';
+      const held = '真实拨号未开启（OUTBOUND_LIVE 不是 true）。号码已挂在任务上，没有向供应商发请求。';
       db.prepare(`UPDATE task_items SET status = 'held' WHERE task_id = ? AND status = 'pending'`).run(id);
-      db.prepare(`UPDATE tasks SET status = 'paused', note = ? WHERE id = ?`).run(note, id);
+      db.prepare(`UPDATE tasks SET status = 'paused', note = ? WHERE id = ?`).run(held, id);
       return getTask(db, id);
     }
     await dialLive(db, key, row, deps);
     db.prepare(`UPDATE tasks SET status = 'done', note = '已按已启用的线路提交。是否振铃以供应商话单为准。' WHERE id = ?`).run(id);
     return getTask(db, id);
   }
+  await runLocalDrill(db, key, row, deps);
+  return getTask(db, id);
+}
+
+async function runLocalDrill(db, key, row, deps) {
   const drill = integrationRow(db, key, 'drill');
   if (!drill.enabled) throw httpError(409, 'DRILL_OFF', '本地演练线路未启用');
   const turns = String(drill.fields.defaultTurns || '').split('|').map((item) => item.trim()).filter(Boolean);
   const script = engineScript(db.prepare('SELECT * FROM scripts WHERE product = ?').get(row.product));
-  await runPool(db, key, id, row.concurrency, async (contact) => {
+  await runPool(db, key, row.id, row.concurrency, async (contact) => {
     if (deps.onDial) await deps.onDial(contact);
     if (isSuppressed(db, contact.phone, key)) {
       db.prepare(`UPDATE task_items SET status = 'suppressed' WHERE id = ?`).run(contact.item_id);
@@ -554,9 +584,42 @@ export async function startTask(db, key, id, deps) {
     }
     await runDrillCall(db, key, row, contact, script, turns);
   });
-  const left = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'pending'`).get(id).n;
-  db.prepare(`UPDATE tasks SET status = ? WHERE id = ?`).run(left ? 'paused' : 'done', id);
-  return getTask(db, id);
+  const left = db.prepare(`SELECT COUNT(*) AS n FROM task_items WHERE task_id = ? AND status = 'pending'`).get(row.id).n;
+  db.prepare(`UPDATE tasks SET status = ? WHERE id = ?`).run(left ? 'paused' : 'done', row.id);
+}
+
+async function startYunfuSaas(db, key, task, deps) {
+  const cfg = integrationRow(db, key, 'yunfu-saas-mcp');
+  const pending = db.prepare(`SELECT task_items.id AS item_id, contacts.phone AS phone FROM task_items JOIN contacts ON contacts.id = task_items.contact_id WHERE task_items.task_id = ? AND task_items.status = 'pending'`).all(task.id);
+  const phones = [];
+  for (const item of pending) {
+    const phone = openPhone(item.phone, key);
+    if (isSuppressed(db, phone, key)) {
+      db.prepare(`UPDATE task_items SET status = 'suppressed' WHERE id = ?`).run(item.item_id);
+      continue;
+    }
+    phones.push(phone);
+  }
+  const result = await launchSaasOutbound({
+    live: true,
+    enabled: cfg.enabled,
+    mcpUrl: cfg.fields.mcpUrl,
+    apiKey: cfg.secrets.apiKey,
+    line: cfg.fields.lineId,
+    extension: cfg.fields.extension,
+    dialTimeId: cfg.fields.dialTimeId,
+    name: task.name,
+    phones,
+    existingTaskId: task.provider_task_id || '',
+    fetchImpl: deps.fetch
+  });
+  if (!result.started) {
+    db.prepare(`UPDATE task_items SET status = 'held' WHERE task_id = ? AND status = 'pending'`).run(task.id);
+    db.prepare(`UPDATE tasks SET status = 'paused', note = ? WHERE id = ?`).run(result.reason, task.id);
+    return;
+  }
+  db.prepare(`UPDATE tasks SET provider_task_id = ?, status = 'running', note = ? WHERE id = ?`).run(result.taskId, '已提交云蝠。话单靠轮询同步，任务先保持进行中。', task.id);
+  db.prepare(`UPDATE task_items SET status = 'submitted' WHERE task_id = ? AND status = 'pending'`).run(task.id);
 }
 
 async function dialLive(db, key, task, deps) {
@@ -767,12 +830,27 @@ function createLeadFromCall(db, key, call) {
   db.prepare('INSERT INTO messages (id, thread_id, role, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), threadId, 'ai', `您好，我是趣买票的顾问。刚才的${call.product}沟通已记录，等级 ${call.grade}。大模型未调用，这是规则欢迎语。`, now);
 }
 
-export function pauseTask(db, id) {
+export async function pauseTask(db, key, id, deps = {}) {
   const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
   if (!row) throw httpError(404, 'NOT_FOUND', '没有这个任务');
   if (row.status === 'done') throw httpError(409, 'TASK_DONE', '已完成的任务不能暂停');
+  if (row.provider === 'yunfu-saas-mcp' && deps.outboundLive && row.provider_task_id) {
+    const cfg = integrationRow(db, key, 'yunfu-saas-mcp');
+    if (cfg.enabled && cfg.secrets.apiKey) {
+      try {
+        await stopTask({ live: true, mcpUrl: cfg.fields.mcpUrl, apiKey: cfg.secrets.apiKey, taskId: row.provider_task_id, fetchImpl: deps.fetch });
+      } catch (err) {
+        if (err.code === 'KEY_INVALID') rememberTest(db, 'yunfu-saas-mcp', '密钥失效', '云蝠密钥失效');
+        else throw httpError(502, err.code || 'PROVIDER_ERROR', safeProviderMessage(err.message, cfg.secrets.apiKey));
+      }
+    }
+  }
   db.prepare(`UPDATE tasks SET status = 'paused', note = '已暂停，没有新的拨号。' WHERE id = ?`).run(id);
   return getTask(db, id);
+}
+
+function safeProviderMessage(message, apiKey) {
+  return String(message || '云蝠请求失败').split(String(apiKey || '')).join('[redacted]').slice(0, 300);
 }
 
 export function listCalls(db, key, user) {
@@ -974,8 +1052,103 @@ export function dashboard(db, user) {
     leads: count('SELECT COUNT(*) AS n FROM leads'),
     wecomWaiting: count(`SELECT COUNT(*) AS n FROM wecom_queue WHERE status LIKE 'queued%'`),
     wecomSent: count(`SELECT COUNT(*) AS n FROM wecom_queue WHERE status = 'sent'`),
-    realCalls: count('SELECT COUNT(*) AS n FROM calls WHERE real_call = 1')
+    realCalls: count('SELECT COUNT(*) AS n FROM calls WHERE real_call = 1'),
+    keyWarning: saasKeyWarning(db)
   };
+}
+
+function saasKeyWarning(db) {
+  const row = db.prepare(`SELECT fields_json FROM integrations WHERE id = 'yunfu-saas-mcp'`).get();
+  if (!row) return '';
+  let fields = {};
+  try { fields = JSON.parse(row.fields_json || '{}'); } catch { return ''; }
+  if (!fields.keyExpiresAt) return '';
+  const when = Date.parse(`${fields.keyExpiresAt}T00:00:00+08:00`);
+  if (!Number.isFinite(when)) return '';
+  const days = (when - Date.now()) / 86400000;
+  if (days < 0) return '云蝠接口密钥已过期，请在平台接入里更换。页面不显示密钥。';
+  if (days <= 7) return `云蝠接口密钥将在 ${Math.max(1, Math.ceil(days))} 天内到期，请提前更换。`;
+  return '';
+}
+
+export async function loadSaasOptions(db, key, deps) {
+  const cfg = integrationRow(db, key, 'yunfu-saas-mcp');
+  if (!cfg.secrets.apiKey) throw httpError(400, 'NOT_CONFIGURED', '还没有接口密钥');
+  try {
+    const payload = await readInitData({ mcpUrl: cfg.fields.mcpUrl, apiKey: cfg.secrets.apiKey, fetchImpl: deps.fetch });
+    return initOptions(payload);
+  } catch (err) {
+    if (err.code === 'KEY_INVALID') {
+      rememberTest(db, 'yunfu-saas-mcp', '密钥失效', '云蝠密钥失效');
+      throw httpError(401, 'KEY_INVALID', '云蝠密钥失效');
+    }
+    throw httpError(502, err.code || 'PROVIDER_ERROR', safeProviderMessage(err.message, cfg.secrets.apiKey));
+  }
+}
+
+export async function syncSaasCalls(db, key, deps) {
+  prepareDatabase(db, key);
+  const cfg = integrationRow(db, key, 'yunfu-saas-mcp');
+  if (!cfg.enabled || cfg.lastTestStatus === '密钥失效') return { skipped: true };
+  const poll = Math.min(300, Math.max(30, Number(cfg.fields.pollSeconds) || 60));
+  const last = db.prepare(`SELECT v FROM app_meta WHERE k = 'saas_polled_at'`).get();
+  if (!deps.force && last && Date.now() - Date.parse(last.v) < poll * 1000) return { skipped: true };
+  const tasks = db.prepare(`SELECT * FROM tasks WHERE provider = 'yunfu-saas-mcp' AND status = 'running' AND provider_task_id IS NOT NULL AND provider_task_id != ''`).all();
+  if (!tasks.length) return { added: 0 };
+  const end = beijingStamp(new Date());
+  const start = beijingStamp(new Date(Date.now() - 10 * 60 * 1000));
+  let added = 0;
+  try {
+    for (const task of tasks) {
+      let page = 1;
+      while (page <= 20) {
+        const payload = await listRecords({
+          mcpUrl: cfg.fields.mcpUrl,
+          apiKey: cfg.secrets.apiKey,
+          fetchImpl: deps.fetch,
+          args: { task_id: task.provider_task_id, page, page_size: 100, start_at: start, end_at: end }
+        });
+        const rows = extractRecords(payload);
+        for (const record of rows) {
+          const callKey = recordIdentity(record);
+          if (!callKey) continue;
+          const dup = db.prepare(`SELECT id FROM calls WHERE provider = 'yunfu-saas-mcp' AND provider_call_id = ?`).get(callKey);
+          if (dup) continue;
+          let phone = '';
+          try { phone = nationalMobile(record.callee || record.phone || ''); } catch { phone = ''; }
+          if (!phone) continue;
+          const mapped = mapIntention(record.intention_tag || record.tag, record.intention_label || '', cfg.fields.intentionMap);
+          const id = persistCallOutcome(db, {
+            phone,
+            provider: 'yunfu-saas-mcp',
+            product: task.product,
+            grade: mapped.grade,
+            reason: mapped.reason,
+            transcript: [],
+            recordingUrl: record.call_link || ''
+          }, key);
+          db.prepare(`UPDATE calls SET task_id = ?, provider_task_id = ?, provider_call_id = ?, provider_intention = ?, synced_at = ? WHERE id = ?`)
+            .run(task.id, task.provider_task_id, callKey, mapped.raw, new Date().toISOString(), id);
+          added += 1;
+        }
+        if (rows.length < 100) break;
+        page += 1;
+      }
+    }
+  } catch (err) {
+    if (err.code === 'KEY_INVALID') {
+      rememberTest(db, 'yunfu-saas-mcp', '密钥失效', '云蝠密钥失效');
+      return { stopped: true, added };
+    }
+    throw err;
+  }
+  db.prepare(`INSERT INTO app_meta (k, v) VALUES ('saas_polled_at', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`).run(new Date().toISOString());
+  return { added };
+}
+
+function beijingStamp(date) {
+  const shifted = new Date(date.getTime() + 8 * 3600 * 1000);
+  return shifted.toISOString().slice(0, 19).replace('T', ' ');
 }
 
 export function campaignPreview(config) {
