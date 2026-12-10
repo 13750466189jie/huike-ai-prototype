@@ -62,6 +62,11 @@ function clientIp(req) {
 
 export async function handleAdmin(req, res, ctx) {
   const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/favicon.ico') {
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+    res.end(readFileSync(fileUrl('../public/favicon.ico')));
+    return true;
+  }
   if (url.pathname === '/') {
     res.writeHead(302, { Location: '/admin/' });
     res.end();

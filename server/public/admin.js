@@ -58,14 +58,40 @@ function savedImportMessage() {
   }
 }
 
+function describeFailure(data, status) {
+  if (data && Array.isArray(data.rejected)) {
+    const lines = [`写入 ${data.accepted?.length || 0} 条，拒绝 ${data.rejected.length} 条`];
+    for (const row of data.rejected) if (row.reason) lines.push(row.reason);
+    return lines.join('\n');
+  }
+  return data?.message || data?.error || `请求失败（${status}）`;
+}
+
+function showError(err) {
+  const text = err?.message || '请求失败';
+  const node = $('#c-msg') || $('#u-msg') || $('#wx-msg') || $('#form-msg');
+  if (!node) return;
+  node.textContent = text;
+  node.style.color = 'var(--err)';
+  node.style.whiteSpace = 'pre-line';
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Huike-Request': '1', ...(options.headers || {}) }, ...options, body: options.body ? JSON.stringify(options.body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.endsWith('/login')) {
     showLogin();
-    throw new Error(data.message || '请先登录');
+    const err = new Error(data.message || '请先登录');
+    err.data = data;
+    err.status = res.status;
+    throw err;
   }
-  if (!res.ok) throw new Error(data.message || data.error || '请求失败');
+  if (!res.ok) {
+    const err = new Error(describeFailure(data, res.status));
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -155,7 +181,7 @@ function render() {
 }
 
 function page(title, desc, body) {
-  $('#view').innerHTML = `<div class="sheet"><div class="ph"><div><h1>${title}</h1><p>${desc}</p></div></div>${body}</div>`;
+  $('#view').innerHTML = `<div class="sheet"><div class="ph"><div><h1>${title}</h1><p>${desc}</p></div></div>${body}<p id="form-msg" class="small" style="color:var(--err);white-space:pre-line"></p></div>`;
 }
 
 async function dashboard() {
@@ -186,7 +212,7 @@ async function contacts() {
         <div class="fi"><label>同意时间（北京时间）</label><input id="c-at" type="datetime-local"></div>
       </div>
       <div class="fi"><label>同意依据</label><input id="c-ev" placeholder="例如表单勾选同意电话联系"></div>
-      <div class="fi"><label>批量导入 CSV</label><input id="c-file" type="file" accept=".csv,text/csv"><p class="small muted">表头：姓名,公司,手机号,产品,同意来源,同意依据,同意时间。同意时间可写 2026-12-01 10:00（北京时间）或 ISO。</p></div>
+      <div class="fi"><label>批量导入 CSV</label><input id="c-file" type="file" accept=".csv,text/csv"><p class="small muted">表头：姓名,公司,手机号,产品,同意来源,同意依据,同意时间。同意时间可写 2026-12-01 10:00 或 2026-12-01 10:00:00（北京时间），也可以写带 Z 或 +08:00 的 ISO。</p></div>
       <button class="btn pr" id="c-add" type="button">写入名单</button>
       <button class="btn" id="c-csv" type="button">导入 CSV</button>
       <button class="btn" id="c-export" type="button">导出明文号码</button>
@@ -200,10 +226,19 @@ async function contacts() {
   $('#c-at').max = clock;
   $('#c-src').onchange = () => { $('#c-src-other').hidden = $('#c-src').value !== '其他'; };
   const finishImport = (result) => {
-    let text = `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`;
-    if (result.rejected.length) text += `：${result.rejected[0].reason}`;
-    rememberImport(text);
+    const lines = [`写入 ${result.accepted?.length || 0} 条，拒绝 ${result.rejected?.length || 0} 条`];
+    for (const row of result.rejected || []) if (row.reason) lines.push(row.reason);
+    rememberImport(lines.join('\n'));
     contacts();
+  };
+  const failImport = (err) => {
+    const text = err?.message || '请求失败';
+    rememberImport(text);
+    const node = $('#c-msg');
+    if (!node) return;
+    node.textContent = text;
+    node.style.color = 'var(--err)';
+    node.style.whiteSpace = 'pre-line';
   };
   $('#c-add').onclick = async () => {
     const rawTime = $('#c-at').value;
@@ -211,14 +246,24 @@ async function contacts() {
     const grantedAt = rawTime.replace('T', ' ');
     if (grantedAt > nowBeijingInput().replace('T', ' ')) { $('#c-msg').textContent = '同意时间不能晚于当前时间'; return; }
     const source = $('#c-src').value === '其他' ? $('#c-src-other').value.trim() : $('#c-src').value;
-    const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source, evidence: $('#c-ev').value, grantedAt } }] } });
-    finishImport(result);
+    try {
+      const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source, evidence: $('#c-ev').value, grantedAt } }] } });
+      finishImport(result);
+    } catch (err) {
+      if (err.data && Array.isArray(err.data.rejected)) finishImport(err.data);
+      else failImport(err);
+    }
   };
   $('#c-csv').onclick = async () => {
     const file = $('#c-file').files && $('#c-file').files[0];
     if (!file) { $('#c-msg').textContent = '请先选择 CSV 文件'; return; }
-    const result = await api('/api/admin/contacts', { method: 'POST', body: { csv: await file.text() } });
-    finishImport(result);
+    try {
+      const result = await api('/api/admin/contacts', { method: 'POST', body: { csv: await file.text() } });
+      finishImport(result);
+    } catch (err) {
+      if (err.data && Array.isArray(err.data.rejected)) finishImport(err.data);
+      else failImport(err);
+    }
   };
   $('#c-export').onclick = async () => {
     const res = await fetch('/api/admin/contacts/export', { method: 'POST', credentials: 'same-origin', headers: { 'X-Huike-Request': '1' } });
@@ -252,11 +297,13 @@ async function tasks() {
       ${list.tasks.map((task) => `<tr><td><b>${esc(task.name)}</b><div class="small muted">${esc(task.note)}</div></td><td>${esc(task.product)}</td><td>${esc(task.provider)}</td><td>${task.concurrency}</td><td>${esc(task.windowStart)}-${esc(task.windowEnd)}</td><td>${esc(task.status)}</td><td><button class="btn sm pr" data-start="${task.id}" type="button">启动</button> <button class="btn sm" data-pause="${task.id}" type="button">暂停</button></td></tr>`).join('') || '<tr><td colspan="7">还没有任务</td></tr>'}
     </table></div>`);
   $('#t-add').onclick = async () => {
-    await api('/api/admin/tasks', { method: 'POST', body: { name: $('#t-name').value, product: $('#t-prod').value, provider: $('#t-line').value, concurrency: Number($('#t-con').value), windowStart: $('#t-a').value, windowEnd: $('#t-b').value } });
-    tasks();
+    try {
+      await api('/api/admin/tasks', { method: 'POST', body: { name: $('#t-name').value, product: $('#t-prod').value, provider: $('#t-line').value, concurrency: Number($('#t-con').value), windowStart: $('#t-a').value, windowEnd: $('#t-b').value } });
+      tasks();
+    } catch (err) { showError(err); }
   };
-  document.querySelectorAll('[data-start]').forEach((btn) => { btn.onclick = async () => { await api(`/api/admin/tasks/${btn.dataset.start}/start`, { method: 'POST' }); tasks(); }; });
-  document.querySelectorAll('[data-pause]').forEach((btn) => { btn.onclick = async () => { await api(`/api/admin/tasks/${btn.dataset.pause}/pause`, { method: 'POST' }); tasks(); }; });
+  document.querySelectorAll('[data-start]').forEach((btn) => { btn.onclick = async () => { try { await api(`/api/admin/tasks/${btn.dataset.start}/start`, { method: 'POST' }); tasks(); } catch (err) { showError(err); } }; });
+  document.querySelectorAll('[data-pause]').forEach((btn) => { btn.onclick = async () => { try { await api(`/api/admin/tasks/${btn.dataset.pause}/pause`, { method: 'POST' }); tasks(); } catch (err) { showError(err); } }; });
 }
 
 async function scripts() {
@@ -272,8 +319,10 @@ async function scripts() {
     $('#s-save').onclick = async () => {
       const body = {};
       ['opening', 'discover', 'pitch', 'price', 'wechatAsk', 'wechatYes', 'reject', 'busy'].forEach((key) => { body[key] = $(`#s-${key}`).value; });
-      await api(`/api/admin/scripts/${encodeURIComponent(product)}`, { method: 'PUT', body });
-      scripts();
+      try {
+        await api(`/api/admin/scripts/${encodeURIComponent(product)}`, { method: 'PUT', body });
+        scripts();
+      } catch (err) { showError(err); }
     };
   };
   draw(row.product);
@@ -313,23 +362,30 @@ async function leads() {
   const data = await api('/api/admin/leads');
   const assignees = me.role === 'agent' ? { users: [] } : await api('/api/admin/assignees');
   const canAssign = me.role !== 'agent';
+  const noteCell = (row) => `<div class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></div>`;
+  const actions = (row) => canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : '';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
-    <div class="card"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
-    </table></div>`);
+    <div class="card lead-table"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td>${noteCell(row)}</td><td>${actions(row)}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+    </table></div>
+    <div class="lead-cards">${data.leads.map((row) => `<article class="lead-card"><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div>${esc(row.phone)}</div><div>意向 <span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span> · ${esc(row.product)}</div><div>状态 ${esc(row.stage)}${row.assigneeName ? ` · ${esc(row.assigneeName)}` : ''}</div><div class="lead-time">${esc(beijing(row.createdAt))}</div>${noteCell(row)}${actions(row)}</article>`).join('') || '<p class="muted">还没有线索</p>'}</div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
     btn.onclick = async () => {
       const current = data.leads.find((row) => row.id === btn.dataset.stage);
       const next = order[Math.min(order.indexOf(current.stage) + 1, order.length - 1)];
-      await api(`/api/admin/leads/${btn.dataset.stage}/stage`, { method: 'POST', body: { stage: next } });
-      leads();
+      try {
+        await api(`/api/admin/leads/${btn.dataset.stage}/stage`, { method: 'POST', body: { stage: next } });
+        leads();
+      } catch (err) { showError(err); }
     };
   });
   document.querySelectorAll('[data-assign]').forEach((select) => {
     select.onchange = async () => {
-      await api(`/api/admin/leads/${select.dataset.assign}/assign`, { method: 'POST', body: { userId: select.value } });
-      leads();
+      try {
+        await api(`/api/admin/leads/${select.dataset.assign}/assign`, { method: 'POST', body: { userId: select.value } });
+        leads();
+      } catch (err) { showError(err); }
     };
   });
   document.querySelectorAll('[data-open-note]').forEach((btn) => {
@@ -341,9 +397,11 @@ async function leads() {
   });
   document.querySelectorAll('[data-save-note]').forEach((btn) => {
     btn.onclick = async () => {
-      const input = document.querySelector(`[data-note="${btn.dataset.saveNote}"]`);
-      await api(`/api/admin/leads/${btn.dataset.saveNote}/note`, { method: 'POST', body: { note: input.value } });
-      leads();
+      const input = [...document.querySelectorAll(`[data-note="${btn.dataset.saveNote}"]`)].find((el) => el.offsetParent !== null) || document.querySelector(`[data-note="${btn.dataset.saveNote}"]`);
+      try {
+        await api(`/api/admin/leads/${btn.dataset.saveNote}/note`, { method: 'POST', body: { note: input.value } });
+        leads();
+      } catch (err) { showError(err); }
     };
   });
 }
@@ -425,9 +483,11 @@ async function wecom() {
       ${data.queue.map((row) => `<tr><td>${esc(row.name)}</td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.grade)}</td><td>${esc(row.status)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="6">队列是空的</td></tr>'}
     </table></div>`);
   $('#wx-go').onclick = async () => {
-    const result = await api('/api/admin/wecom/process', { method: 'POST' });
-    $('#wx-msg').textContent = result.message;
-    setTimeout(wecom, 500);
+    try {
+      const result = await api('/api/admin/wecom/process', { method: 'POST' });
+      $('#wx-msg').textContent = result.message;
+      setTimeout(wecom, 500);
+    } catch (err) { showError(err); }
   };
 }
 
@@ -450,14 +510,18 @@ async function inbox() {
   document.querySelectorAll('[data-th]').forEach((btn) => { btn.onclick = () => draw(btn.dataset.th); });
   $('#send').onclick = async () => {
     if (!current) return;
-    await api(`/api/admin/threads/${current}`, { method: 'POST', body: { text: $('#say').value } });
-    $('#say').value = '';
-    draw(current);
+    try {
+      await api(`/api/admin/threads/${current}`, { method: 'POST', body: { text: $('#say').value } });
+      $('#say').value = '';
+      draw(current);
+    } catch (err) { showError(err); }
   };
   $('#handoff').onclick = async () => {
     if (!current) return;
-    await api(`/api/admin/threads/${current}/handoff`, { method: 'POST' });
-    draw(current);
+    try {
+      await api(`/api/admin/threads/${current}/handoff`, { method: 'POST' });
+      draw(current);
+    } catch (err) { showError(err); }
   };
 }
 
@@ -472,8 +536,8 @@ async function market() {
         <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="ag-name" placeholder="渠道名"></div><div class="fi"><label>分佣 %</label><input id="ag-rate" placeholder="例如 15"></div></div>
         <button class="btn" id="ag-add" type="button">添加代理</button></div>
     </div>`);
-  $('#sku-add').onclick = async () => { await api('/api/admin/skus', { method: 'POST', body: { name: $('#sku-name').value, grade: $('#sku-grade').value, priceYuan: Number($('#sku-price').value), rule: '后台新增' } }); market(); };
-  $('#ag-add').onclick = async () => { await api('/api/admin/agents', { method: 'POST', body: { name: $('#ag-name').value, ratePercent: Number($('#ag-rate').value) } }); market(); };
+  $('#sku-add').onclick = async () => { try { await api('/api/admin/skus', { method: 'POST', body: { name: $('#sku-name').value, grade: $('#sku-grade').value, priceYuan: Number($('#sku-price').value), rule: '后台新增' } }); market(); } catch (err) { showError(err); } };
+  $('#ag-add').onclick = async () => { try { await api('/api/admin/agents', { method: 'POST', body: { name: $('#ag-name').value, ratePercent: Number($('#ag-rate').value) } }); market(); } catch (err) { showError(err); } };
 }
 
 async function settings() {
@@ -507,15 +571,19 @@ async function saveCard(id) {
   const secrets = {};
   root.querySelectorAll('[data-field]').forEach((input) => { fields[input.dataset.field] = input.value; });
   root.querySelectorAll('[data-secret]').forEach((input) => { if (input.value.trim()) secrets[input.dataset.secret] = input.value.trim(); });
-  await api(`/api/admin/integrations/${id}`, { method: 'PUT', body: { enabled: root.querySelector('[data-enabled]').checked, fields, secrets } });
-  settings();
+  try {
+    await api(`/api/admin/integrations/${id}`, { method: 'PUT', body: { enabled: root.querySelector('[data-enabled]').checked, fields, secrets } });
+    settings();
+  } catch (err) { showError(err); }
 }
 
 async function testCard(id) {
-  const result = await api(`/api/admin/integrations/${id}/test`, { method: 'POST' });
-  const msg = document.querySelector(`#card-${id} [data-msg]`);
-  if (msg) msg.textContent = `${result.status}：${result.message}`;
-  settings();
+  try {
+    const result = await api(`/api/admin/integrations/${id}/test`, { method: 'POST' });
+    const msg = document.querySelector(`#card-${id} [data-msg]`);
+    if (msg) msg.textContent = `${result.status}：${result.message}`;
+    settings();
+  } catch (err) { showError(err); }
 }
 
 api('/api/admin/me').then(boot).catch(() => showLogin());

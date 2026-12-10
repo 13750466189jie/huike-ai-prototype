@@ -31,7 +31,19 @@ body{display:block;overflow-x:hidden}
 .lead-time{white-space:nowrap}
 .note-editor{position:absolute;z-index:6;left:0;top:100%;width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;box-shadow:0 8px 24px rgba(15,23,42,.12)}
 .note-editor textarea{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:72px}
+.lead-cards{display:none}
+.lead-card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.lead-card .note-editor{position:static;width:100%;margin-top:8px}
+.lead-card .note-editor textarea{min-width:200px;width:100%}
 #view .card:has(table.fit){overflow:visible}
+@media (max-width:500px){
+  .lead-table{display:none}
+  .lead-cards{display:block}
+}
+@media (min-width:501px) and (max-width:900px){
+  .lead-table .note-editor{left:auto;right:0;width:200px}
+  .lead-table .note-editor textarea{min-width:200px;width:200px}
+}
 @media(max-width:800px){
   .crumb-wide{display:none}
   #shell>.side{display:flex !important;position:fixed;z-index:20;top:0;left:0;bottom:0;width:224px;height:100vh;flex:0 0 224px;transform:translateX(-105%);transition:transform .2s ease}

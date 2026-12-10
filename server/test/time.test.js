@@ -12,6 +12,7 @@ const consent = { granted: true, source: '表单留资', evidence: '表单勾选
 
 test('同意时间按北京时间理解，空的和未来的都拒绝', () => {
   assert.equal(parseConsentTime('2026-12-01 10:00'), '2026-12-01T02:00:00.000Z');
+  assert.equal(parseConsentTime('2026-12-01 10:00:00'), '2026-12-01T02:00:00.000Z');
   assert.equal(parseConsentTime('2026-12-01T02:00:00.000Z'), '2026-12-01T02:00:00.000Z');
   assert.equal(formatBeijing('2026-12-01T02:00:00.000Z'), '2026-12-01 10:00');
   assert.equal(formatBeijing('2026-12-01T02:00:00.000Z').includes('T'), false);
@@ -91,11 +92,29 @@ test('CSV 导入报出行号，导出的文件能再导入', () => {
   const exported = exportContactsCsv(db, key);
   assert.match(exported, /同意依据/);
   assert.match(exported, /活动页面勾选同意/);
-  assert.match(exported, /2026-12-01 10:00/);
+  assert.match(exported, /2026-12-01 10:00:00/);
   const other = openDatabase(join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite'));
   ensureSeeds(other);
   const again = importContacts(other, parseContactCsv(exported), key);
   assert.equal(again.accepted.length, 1);
   assert.equal(again.rejected.length, 0);
   assert.equal(other.prepare('SELECT consent_at, consent_evidence FROM contacts').get().consent_evidence, '活动页面勾选同意');
+  const tricky = openDatabase(join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite'));
+  ensureSeeds(tricky);
+  importContacts(tricky, [{
+    name: '=HYPERLINK("http://evil")',
+    company: '+公司',
+    phone: '13800138116',
+    product: '票务系统',
+    consent: { ...consent, grantedAt: '2026-12-01 10:00:30' }
+  }], key);
+  const shielded = exportContactsCsv(tricky, key);
+  assert.match(shielded, /'=HYPERLINK/);
+  assert.match(shielded, /'\+公司/);
+  assert.match(shielded, /2026-12-01 10:00:30/);
+  const restored = importContacts(other, parseContactCsv(shielded), key);
+  assert.equal(restored.rejected.length, 0);
+  const names = other.prepare('SELECT name, company FROM contacts ORDER BY created_at').all();
+  assert.equal(names.some((row) => row.name.startsWith('=HYPERLINK')), true);
+  assert.equal(names.some((row) => row.company === '+公司'), true);
 });

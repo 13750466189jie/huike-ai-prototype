@@ -301,15 +301,15 @@ export function parseContactCsv(text) {
     if (!row.some((cell) => String(cell).trim())) continue;
     rows.push({
       line: i + 1,
-      name: row[index('姓名')] || '',
-      company: row[index('公司')] || '',
-      phone: row[index('手机号')] || '',
-      product: row[index('产品')] || '',
+      name: unshieldCsv(row[index('姓名')] || ''),
+      company: unshieldCsv(row[index('公司')] || ''),
+      phone: unshieldCsv(row[index('手机号')] || ''),
+      product: unshieldCsv(row[index('产品')] || ''),
       consent: {
         granted: true,
-        source: row[index('同意来源')] || '',
-        evidence: row[index('同意依据')] || '',
-        grantedAt: row[index('同意时间')] || ''
+        source: unshieldCsv(row[index('同意来源')] || ''),
+        evidence: unshieldCsv(row[index('同意依据')] || ''),
+        grantedAt: unshieldCsv(row[index('同意时间')] || '')
       }
     });
   }
@@ -347,15 +347,21 @@ export function exportContactsCsv(db, key) {
   const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_evidence, consent_at FROM contacts ORDER BY created_at').all();
   const lines = ['姓名,公司,手机号,产品,同意来源,同意依据,同意时间'];
   for (const row of rows) {
-    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_evidence, formatBeijing(row.consent_at)].map(csvCell).join(','));
+    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_evidence, formatBeijing(row.consent_at, true)].map(csvCell).join(','));
   }
   return lines.join('\n');
 }
 
 function csvCell(value) {
-  const text = String(value ?? '');
+  let text = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
+}
+
+function unshieldCsv(value) {
+  const text = String(value ?? '');
+  return /^'[=+\-@\t\r]/.test(text) ? text.slice(1) : text;
 }
 
 export function listContacts(db, key) {

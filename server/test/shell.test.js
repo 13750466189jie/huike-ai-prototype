@@ -76,16 +76,16 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.waitForSelector('#view table.fit');
     const fits = await wide.locator('#view .card').first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
     assert.equal(fits, true);
-    const noteStyle = await wide.locator('[data-open-note]').evaluate((el) => ({
+    const noteStyle = await wide.locator('.lead-table [data-open-note]').evaluate((el) => ({
       whiteSpace: getComputedStyle(el).whiteSpace,
       singleLine: el.scrollHeight <= el.clientHeight + 2
     }));
     assert.equal(noteStyle.whiteSpace, 'nowrap');
     assert.equal(noteStyle.singleLine, true);
-    assert.equal(await wide.locator('.lead-time').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
-    await wide.click('[data-open-note]');
+    assert.equal(await wide.locator('.lead-table .lead-time').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
+    await wide.locator('.lead-table [data-open-note]').click();
     const overlap = await wide.evaluate(() => {
-      const editor = document.querySelector('.note-editor').getBoundingClientRect();
+      const editor = document.querySelector('.lead-table .note-editor').getBoundingClientRect();
       const hits = (selector) => {
         const node = document.querySelector(selector);
         if (!node) return false;
@@ -142,7 +142,7 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.click('#nav a[href="#/contacts"]');
     await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('写入 1 条'));
     await wide.waitForFunction(() => document.body.innerText.includes('2026-12-01 10:00 北京时间'));
-    assert.equal(/T\d{2}:\d{2}|Z/.test(await wide.locator('#view').innerText()), false);
+    assert.equal(/\d{4}-\d{2}-\d{2}T|\d{2}:\d{2}:\d{2}Z/.test(await wide.locator('#view table').innerText()), false);
     const shotDir = process.env.HUIKE_SCREENSHOT_DIR || tmpdir();
     mkdirSync(shotDir, { recursive: true });
     await wide.locator('#view table').scrollIntoViewIfNeeded();
@@ -151,6 +151,22 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.waitForSelector('#view h1');
     assert.match(await wide.locator('#view').innerText(), /\d{4}-\d{2}-\d{2} \d{2}:\d{2} 北京时间/);
     await wide.screenshot({ path: join(shotDir, 'calls-list.png'), fullPage: true });
+    await wide.goto(`${base}/admin/#/contacts`, { waitUntil: 'networkidle' });
+    await wide.setInputFiles('#c-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司\n') });
+    await wide.click('#c-csv');
+    await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('表头'));
+    await wide.setInputFiles('#c-file', { name: 'row.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司,手机号,产品,同意来源,同意依据,同意时间\n甲,甲公司,13800139999,票务系统,表单留资,表单勾选同意电话联系,2026-02-30 10:00\n') });
+    await wide.click('#c-csv');
+    await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('第 2 行'));
+    await wide.setViewportSize({ width: 390, height: 800 });
+    await wide.goto(`${base}/admin/#/leads`, { waitUntil: 'networkidle' });
+    await wide.waitForSelector('.lead-card');
+    assert.equal(await wide.locator('.lead-table').evaluate((el) => getComputedStyle(el).display), 'none');
+    await wide.setViewportSize({ width: 768, height: 800 });
+    await wide.waitForSelector('.lead-table');
+    await wide.locator('.lead-table [data-open-note="lead-1"]').click();
+    const noteBox = await wide.locator('.lead-table [data-note="lead-1"]').boundingBox();
+    assert.ok(noteBox.width >= 200);
     await wide.close();
   } finally {
     await browser.close();

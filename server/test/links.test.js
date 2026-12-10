@@ -32,6 +32,9 @@ test('后台没有产品方案入口，侧栏对应的接口都不是 404', asyn
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   try {
+    const icon = await fetch(`${base}/favicon.ico`);
+    assert.equal(icon.status, 200);
+    assert.match(icon.headers.get('content-type') || '', /image/);
     assert.equal((await fetch(`${base}/prototype/`)).status, 404);
     assert.equal((await fetch(`${base}/prototype/index.html`)).status, 404);
     assert.equal((await fetch(`${base}/prototype/doc.js`)).status, 404);
