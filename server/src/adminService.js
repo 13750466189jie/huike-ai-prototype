@@ -359,7 +359,7 @@ export function exportContactsCsv(db, key) {
   const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_evidence, consent_at FROM contacts ORDER BY created_at').all();
   const lines = ['姓名,公司,手机号,产品,同意来源,同意依据,同意时间'];
   for (const row of rows) {
-    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_evidence, formatBeijing(row.consent_at, true)].map(csvCell).join(','));
+    lines.push([row.name, row.company, openPhone(row.phone, key), row.product, row.consent_source, row.consent_evidence, formatBeijing(row.consent_at, true, true)].map(csvCell).join(','));
   }
   return lines.join('\n');
 }
@@ -1077,18 +1077,33 @@ function beijingDay(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
 
+function parseKeyExpiry(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { empty: true };
+  const match = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (!match) return { invalid: text };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dim = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (month < 1 || month > 12 || day < 1 || day > dim) return { invalid: text };
+  return { iso: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
+}
+
 function saasKeyWarning(db) {
   const row = db.prepare(`SELECT fields_json FROM integrations WHERE id = 'yunfu-saas-mcp'`).get();
   if (!row) return '';
   let fields = {};
   try { fields = JSON.parse(row.fields_json || '{}'); } catch { return ''; }
-  const exp = String(fields.keyExpiresAt || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) return '';
+  const parsed = parseKeyExpiry(fields.keyExpiresAt);
+  if (parsed.empty) return '';
+  if (parsed.invalid) return `云蝠密钥到期日「${String(parsed.invalid).slice(0, 40)}」无法识别，请写成 2026-06-01 或 2026/06/01。页面不显示密钥。`;
   const today = beijingDay();
-  if (exp === today) return '云蝠接口密钥今天到期，请尽快更换。页面不显示密钥。';
-  if (exp < today) return '云蝠接口密钥已过期，请在平台接入里更换。页面不显示密钥。';
-  const days = Math.round((Date.parse(`${exp}T00:00:00+08:00`) - Date.parse(`${today}T00:00:00+08:00`)) / 86400000);
-  if (days <= 7) return `云蝠接口密钥将在 ${days} 天内到期，请提前更换。`;
+  if (parsed.iso === today) return '云蝠接口密钥今天到期，请尽快更换。页面不显示密钥。';
+  if (parsed.iso < today) return '云蝠接口密钥已过期，请在平台接入里更换。页面不显示密钥。';
+  const days = Math.round((Date.parse(`${parsed.iso}T00:00:00+08:00`) - Date.parse(`${today}T00:00:00+08:00`)) / 86400000);
+  if (days === 1) return '云蝠接口密钥明天到期，请尽快更换。页面不显示密钥。';
+  if (days <= 7) return `云蝠接口密钥还剩 ${days} 天，请提前更换。页面不显示密钥。`;
   return '';
 }
 

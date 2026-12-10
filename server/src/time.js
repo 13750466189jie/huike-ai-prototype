@@ -5,7 +5,7 @@ function httpError(message) {
   return err;
 }
 
-const WALL = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?$/;
+const WALL = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/;
 const ISO_Z = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?Z$/i;
 const ISO_BEIJING = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\+08:00$/;
 
@@ -25,7 +25,7 @@ function pad(value) {
   return String(value).padStart(2, '0');
 }
 
-/** 只接受「YYYY-MM-DD HH:mm」或「YYYY-MM-DD HH:mm:ss」（北京时间），以及带 Z 或 +08:00 的 ISO。非法日期不会被进位改写。ISO 的小数保留到毫秒，超过三位的部分截掉。 */
+/** 只接受「YYYY-MM-DD HH:mm」「YYYY-MM-DD HH:mm:ss」或带毫秒的北京时间，以及带 Z 或 +08:00 的 ISO。非法日期不会被进位改写。小数保留到毫秒，超过三位的部分截掉。 */
 export function parseConsentTime(input, now = Date.now()) {
   const text = String(input ?? '').trim();
   if (!text) throw httpError('同意时间不能为空');
@@ -45,20 +45,23 @@ export function parseConsentTime(input, now = Date.now()) {
   const offsetHours = zulu ? 0 : 8;
   const ms = Date.UTC(year, month - 1, day, hour - offsetHours, minute, second || 0) + millis;
   const stamp = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
-  const expected = second == null ? stamp : `${stamp}:${pad(second)}`;
-  const back = zulu ? formatUtc(ms, second != null) : formatBeijing(new Date(ms).toISOString(), second != null);
+  const fraction = match[7] ? String(match[7]).slice(0, 3).padEnd(3, '0') : '';
+  const expected = second == null ? stamp : `${stamp}:${pad(second)}${fraction ? `.${fraction}` : ''}`;
+  const back = zulu ? formatUtc(ms, second != null, Boolean(fraction)) : formatBeijing(new Date(ms).toISOString(), second != null, Boolean(fraction));
   if (back !== expected) throw httpError('同意时间不正确');
   if (ms > now) throw httpError('同意时间不能晚于当前时间');
   return new Date(ms).toISOString();
 }
 
-function formatUtc(ms, withSeconds) {
+function formatUtc(ms, withSeconds, withMillis = false) {
   const date = new Date(ms);
   const base = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
-  return withSeconds ? `${base}:${pad(date.getUTCSeconds())}` : base;
+  if (!withSeconds) return base;
+  const seconds = `${base}:${pad(date.getUTCSeconds())}`;
+  return withMillis ? `${seconds}.${String(date.getUTCMilliseconds()).padStart(3, '0')}` : seconds;
 }
 
-export function formatBeijing(iso, withSeconds = false) {
+export function formatBeijing(iso, withSeconds = false, withMillis = false) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -73,5 +76,7 @@ export function formatBeijing(iso, withSeconds = false) {
   }).formatToParts(date);
   const get = (type) => parts.find((part) => part.type === type).value;
   const base = `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
-  return withSeconds ? `${base}:${get('second')}` : base;
+  if (!withSeconds) return base;
+  const seconds = `${base}:${get('second')}`;
+  return withMillis ? `${seconds}.${String(date.getMilliseconds()).padStart(3, '0')}` : seconds;
 }

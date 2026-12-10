@@ -49,7 +49,7 @@ export const INTEGRATIONS = [
     fields: [
       { key: 'mcpUrl', label: 'MCP 地址', placeholder: 'https://ai.telrobot.top/cli/mcp', required: true },
       { key: 'apiKey', label: '接口密钥', secret: true, presenceOnly: true, required: true },
-      { key: 'keyExpiresAt', label: '密钥到期日', placeholder: '2026-06-01' },
+      { key: 'keyExpiresAt', label: '密钥到期日', placeholder: '2026-06-01 或 2026/06/01' },
       { key: 'lineId', label: '线路 ID', placeholder: '从云蝠读取后填入' },
       { key: 'extension', label: '话术 ID', placeholder: '从云蝠读取后填入' },
       { key: 'dialTimeId', label: '呼叫时间组', placeholder: '22259' },

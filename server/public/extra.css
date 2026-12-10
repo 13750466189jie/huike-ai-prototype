@@ -26,16 +26,16 @@ body{display:block;overflow-x:hidden}
 #view table.fit th,#view table.fit td{white-space:normal;word-break:break-word;vertical-align:top}
 #view table.fit input,#view table.fit select{width:100%;min-width:0}
 #view table.fit .stack{display:flex;flex-direction:column;gap:4px;align-items:stretch}
-.note-cell{position:relative}
+.note-cell{position:relative;min-width:0;max-width:100%}
 .note-open{display:block;width:100%;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
 .lead-time{white-space:nowrap}
-.note-editor{position:static;width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;margin-top:8px}
-.note-editor textarea{display:block;width:max(100%,200px);min-width:200px;box-sizing:border-box;min-height:72px}
+.note-editor{width:100%;max-width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;margin-top:8px}
+.note-editor textarea{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box;min-height:72px}
 .lead-cards{display:none}
-.lead-card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-bottom:12px}
-.lead-card .note-editor textarea{min-width:200px;width:100%}
-#view .card:has(table.fit){overflow:visible}
-.import-msg{white-space:pre-line;margin-top:8px;min-height:1.2em}
+.lead-card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-bottom:12px;min-width:0}
+.lead-card .note-editor textarea{width:100%;min-width:0;max-width:100%}
+.import-msg{white-space:pre-line;margin-top:8px;min-height:1.2em;border-radius:8px;padding:8px 10px;font-weight:700}
+.import-msg.ok{background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46}
 .import-msg.bad,.alert.bad{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:8px;padding:8px 10px;font-weight:700}
 #settings-banner{position:sticky;top:0;z-index:8}
 .cfg-card [data-msg].alert{display:block;margin-top:8px}

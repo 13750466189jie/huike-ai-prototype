@@ -286,6 +286,36 @@ test('密钥到期前 7 天在看板上提醒，提醒文字不含密钥', () =>
     secrets: { apiKey: SECRET }
   });
   const board = dashboard(db, { role: 'admin' });
-  assert.match(board.keyWarning, /天内到期/);
+  assert.match(board.keyWarning, /还剩 \d+ 天|明天到期/);
+  assert.equal(/天内到期/.test(board.keyWarning), false);
   assert.equal(JSON.stringify(board).includes(SECRET), false);
+  const tomorrow = new Date(`${todayBeijing()}T00:00:00+08:00`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const tomorrowText = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(tomorrow);
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: tomorrowText },
+    secrets: { apiKey: SECRET }
+  });
+  assert.match(dashboard(db, { role: 'admin' }).keyWarning, /明天到期/);
+  const later = new Date(`${todayBeijing()}T00:00:00+08:00`);
+  later.setUTCDate(later.getUTCDate() + 5);
+  const laterText = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(later);
+  const [year, month, day] = laterText.split('-');
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: `${year}/${month}/${day}` },
+    secrets: { apiKey: SECRET }
+  });
+  assert.match(dashboard(db, { role: 'admin' }).keyWarning, /还剩 5 天/);
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: '2026/02/30' },
+    secrets: { apiKey: SECRET }
+  });
+  assert.match(dashboard(db, { role: 'admin' }).keyWarning, /无法识别/);
 });
+
+function todayBeijing() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}

@@ -160,10 +160,17 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.setInputFiles('#c-file', { name: 'row.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司,手机号,产品,同意来源,同意依据,同意时间\n甲,甲公司,13800139999,票务系统,表单留资,表单勾选同意电话联系,2026-02-30 10:00\n乙,乙公司,13800139998,票务系统,表单留资,表单勾选同意电话联系,2026-12-01 25:00\n') });
     await wide.click('#c-csv');
     await wide.waitForFunction(() => {
-      const el = document.querySelector('#c-msg');
-      if (!el) return false;
-      const text = el.textContent || '';
-      return text.includes('第 2 行') && text.includes('第 3 行') && el.classList.contains('bad') && getComputedStyle(el).whiteSpace === 'pre-line';
+      const bad = document.querySelector('#c-msg .import-msg.bad');
+      if (!bad) return false;
+      const text = bad.textContent || '';
+      return text.includes('第 2 行') && text.includes('第 3 行') && getComputedStyle(bad).whiteSpace === 'pre-line';
+    });
+    await wide.setInputFiles('#c-file', { name: 'mix.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司,手机号,产品,同意来源,同意依据,同意时间\n成,成公司,13800139997,票务系统,表单留资,表单勾选同意电话联系,2026-12-01 10:00\n甲,甲公司,13800139996,票务系统,表单留资,表单勾选同意电话联系,2026-02-30 10:00\n') });
+    await wide.click('#c-csv');
+    await wide.waitForFunction(() => {
+      const ok = document.querySelector('#c-msg .import-msg.ok');
+      const bad = document.querySelector('#c-msg .import-msg.bad');
+      return ok && bad && ok.textContent.includes('写入 1 条') && bad.textContent.includes('第 3 行') && !ok.classList.contains('bad');
     });
     await wide.setViewportSize({ width: 390, height: 800 });
     await wide.goto(`${base}/admin/#/leads`, { waitUntil: 'networkidle' });
@@ -171,21 +178,36 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     assert.equal(await wide.locator('.lead-table').evaluate((el) => getComputedStyle(el).display), 'none');
     await wide.setViewportSize({ width: 768, height: 800 });
     await wide.waitForSelector('.lead-table');
-    await wide.locator('.lead-table [data-open-note="lead-1"]').click();
-    const noteBox = await wide.locator('.lead-table [data-note="lead-1"]').boundingBox();
-    assert.ok(noteBox.width >= 200);
-    for (const width of [1280, 1440, 1920]) {
+    const noteFits = async (width) => {
       await wide.setViewportSize({ width, height: 800 });
-      const box = await wide.locator('.lead-table [data-note="lead-1"]').boundingBox();
-      assert.ok(box && box.width + 0.5 >= noteBox.width, `${width} 宽的备注框 ${box && box.width} 比 768 的 ${noteBox.width} 窄`);
-    }
-    await wide.setViewportSize({ width: 1280, height: 800 });
-    const covered = await wide.evaluate(() => {
-      const editor = document.querySelector('.lead-table [data-note="lead-1"]').closest('.note-editor').getBoundingClientRect();
-      const next = document.querySelector('.lead-table [data-open-note="lead-2"]').getBoundingClientRect();
-      return editor.left < next.right - 1 && editor.right > next.left + 1 && editor.top < next.bottom - 1 && editor.bottom > next.top + 1;
-    });
-    assert.equal(covered, false);
+      const row = wide.locator('.lead-table tr[data-note-row="lead-1"]');
+      if (await row.getAttribute('hidden') !== null) await wide.locator('.lead-table [data-open-note="lead-1"]').click();
+      await wide.waitForSelector('.lead-table tr[data-note-row="lead-1"]:not([hidden])');
+      const fit = await wide.evaluate(() => {
+        const area = document.querySelector('.lead-table [data-note="lead-1"]');
+        const editor = area.closest('.note-editor').getBoundingClientRect();
+        const box = area.getBoundingClientRect();
+        const hits = (node) => {
+          if (!node) return false;
+          const other = node.getBoundingClientRect();
+          return editor.left < other.right - 1 && editor.right > other.left + 1 && editor.top < other.bottom - 1 && editor.bottom > other.top + 1;
+        };
+        const root = document.documentElement;
+        return {
+          inside: box.left >= editor.left - 1 && box.right <= editor.right + 1 && box.width <= editor.width + 1,
+          stage: hits(document.querySelector('.lead-table [data-stage]')),
+          assign: hits(document.querySelector('.lead-table [data-assign]')),
+          next: hits(document.querySelector('.lead-table [data-open-note="lead-2"]')),
+          scroll: root.scrollWidth - root.clientWidth
+        };
+      });
+      assert.equal(fit.inside, true, `${width} 备注框伸出容器`);
+      assert.equal(fit.stage, false, `${width} 备注框盖住推进阶段`);
+      assert.equal(fit.assign, false, `${width} 备注框盖住分配`);
+      assert.equal(fit.next, false, `${width} 备注框盖住下一行写备注`);
+      assert.ok(fit.scroll <= 1, `${width} 出现横向滚动 ${fit.scroll}px`);
+    };
+    for (const width of [768, 1280, 1440, 1920]) await noteFits(width);
     for (const width of [1440, 390]) {
       await wide.setViewportSize({ width, height: 800 });
       await wide.goto(`${base}/admin/#/settings`, { waitUntil: 'networkidle' });

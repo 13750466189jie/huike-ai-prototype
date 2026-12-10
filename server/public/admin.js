@@ -44,32 +44,41 @@ function nowBeijingInput() {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
 
-function rememberImport(text, kind = '') {
-  sessionStorage.setItem('huike-import-msg', JSON.stringify({ text, kind, until: Date.now() + 3000 }));
+function rememberImport(parts) {
+  sessionStorage.setItem('huike-import-msg', JSON.stringify({ ok: parts.ok || '', bad: parts.bad || '', until: Date.now() + 3000 }));
 }
 
 function savedImportMessage() {
   try {
     const item = JSON.parse(sessionStorage.getItem('huike-import-msg') || 'null');
-    if (!item || item.until <= Date.now()) return { text: '', kind: '' };
-    return { text: String(item.text || ''), kind: item.kind || '' };
+    if (!item || item.until <= Date.now()) return { ok: '', bad: '' };
+    return { ok: String(item.ok || ''), bad: String(item.bad || '') };
   } catch {
-    return { text: '', kind: '' };
+    return { ok: '', bad: '' };
   }
 }
 
 function rememberSettings(id, text, ok) {
-  sessionStorage.setItem('huike-settings-msg', JSON.stringify({ id, text, ok, until: Date.now() + 8000 }));
+  sessionStorage.setItem('huike-settings-msg', JSON.stringify({ id, text, ok }));
 }
 
 function savedSettings() {
   try {
     const item = JSON.parse(sessionStorage.getItem('huike-settings-msg') || 'null');
-    if (!item || item.until <= Date.now()) return null;
+    if (!item || !item.text) return null;
     return item;
   } catch {
     return null;
   }
+}
+
+function clearSettings() {
+  sessionStorage.removeItem('huike-settings-msg');
+  const banner = document.getElementById('settings-banner');
+  if (banner) { banner.hidden = true; banner.textContent = ''; }
+  document.querySelectorAll('.cfg-card [data-msg]').forEach((node) => {
+    if (node.classList.contains('alert')) { node.className = 'small'; node.textContent = ''; }
+  });
 }
 
 function describeFailure(data, status) {
@@ -231,7 +240,7 @@ async function contacts() {
       <button class="btn pr" id="c-add" type="button">写入名单</button>
       <button class="btn" id="c-csv" type="button">导入 CSV</button>
       <button class="btn" id="c-export" type="button">导出明文号码</button>
-      <p id="c-msg" class="import-msg${savedImportMessage().kind === 'bad' ? ' bad' : ''}">${esc(savedImportMessage().text)}</p>
+      <div id="c-msg">${savedImportMessage().ok ? `<p class="import-msg ok">${esc(savedImportMessage().ok)}</p>` : ''}${savedImportMessage().bad ? `<p class="import-msg bad">${esc(savedImportMessage().bad)}</p>` : ''}</div>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
       ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(beijing(row.consentAt))}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
@@ -241,19 +250,21 @@ async function contacts() {
   $('#c-at').max = clock;
   $('#c-src').onchange = () => { $('#c-src-other').hidden = $('#c-src').value !== '其他'; };
   const finishImport = (result) => {
-    const lines = [`写入 ${result.accepted?.length || 0} 条，拒绝 ${result.rejected?.length || 0} 条`];
-    for (const row of result.rejected || []) if (row.reason) lines.push(row.reason);
-    const bad = (result.rejected || []).some((row) => row.reason);
-    rememberImport(lines.join('\n'), bad ? 'bad' : '');
+    const accepted = result.accepted?.length || 0;
+    const reasons = (result.rejected || []).map((row) => row.reason).filter(Boolean);
+    rememberImport({
+      ok: accepted ? `写入 ${accepted} 条` : '',
+      bad: reasons.length ? [`拒绝 ${reasons.length} 条`, ...reasons].join('\n') : ''
+    });
     contacts();
   };
   const failImport = (err) => {
     const text = err?.message || '请求失败';
-    rememberImport(text, 'bad');
+    rememberImport({ bad: text });
     const node = $('#c-msg');
     if (!node) return;
-    node.textContent = text;
-    node.className = 'import-msg bad';
+    node.innerHTML = `<p class="import-msg bad"></p>`;
+    node.querySelector('p').textContent = text;
   };
   $('#c-add').onclick = async () => {
     const rawTime = $('#c-at').value;
@@ -377,13 +388,14 @@ async function leads() {
   const data = await api('/api/admin/leads');
   const assignees = me.role === 'agent' ? { users: [] } : await api('/api/admin/assignees');
   const canAssign = me.role !== 'agent';
-  const noteCell = (row) => `<div class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></div>`;
+  const noteButton = (row) => `<button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button>`;
+  const noteEditor = (row) => `<div class="note-editor"><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div>`;
   const actions = (row) => canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : '';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
     <div class="card lead-table"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td>${noteCell(row)}</td><td>${actions(row)}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div class="small muted lead-time">${esc(beijing(row.createdAt))}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell">${noteButton(row)}</td><td>${actions(row)}</td></tr><tr class="note-row" data-note-row="${row.id}" hidden><td colspan="8">${noteEditor(row)}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>
-    <div class="lead-cards">${data.leads.map((row) => `<article class="lead-card"><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div>${esc(row.phone)}</div><div>意向 <span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span> · ${esc(row.product)}</div><div>状态 ${esc(row.stage)}${row.assigneeName ? ` · ${esc(row.assigneeName)}` : ''}</div><div class="lead-time">${esc(beijing(row.createdAt))}</div>${noteCell(row)}${actions(row)}</article>`).join('') || '<p class="muted">还没有线索</p>'}</div>`);
+    <div class="lead-cards">${data.leads.map((row) => `<article class="lead-card"><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div><div>${esc(row.phone)}</div><div>意向 <span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span> · ${esc(row.product)}</div><div>状态 ${esc(row.stage)}${row.assigneeName ? ` · ${esc(row.assigneeName)}` : ''}</div><div class="lead-time">${esc(beijing(row.createdAt))}</div><div class="note-cell">${noteButton(row)}</div><div class="note-editor" hidden>${noteEditor(row)}</div>${actions(row)}</article>`).join('') || '<p class="muted">还没有线索</p>'}</div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
     btn.onclick = async () => {
@@ -405,7 +417,11 @@ async function leads() {
   });
   document.querySelectorAll('[data-open-note]').forEach((btn) => {
     btn.onclick = () => {
-      const editor = btn.parentElement.querySelector('.note-editor');
+      const card = btn.closest('.lead-card');
+      const editor = card
+        ? card.querySelector('.note-editor')
+        : document.querySelector(`.lead-table tr[data-note-row="${btn.dataset.openNote}"]`);
+      if (!editor) return;
       editor.hidden = !editor.hidden;
       if (!editor.hidden) editor.querySelector('textarea').focus();
     };
@@ -559,7 +575,7 @@ async function settings() {
   const data = await api('/api/admin/integrations');
   const flash = savedSettings();
   page('平台接入', '密钥加密后存在数据库，页面只显示掩码。留空表示不修改已保存的密钥。测试连接不会拨号，也不会向大模型或短信通道发内容。', `
-    ${flash ? `<div id="settings-banner" class="alert ${flash.ok ? 'info' : 'bad'}">${esc(flash.text)}</div>` : '<div id="settings-banner" class="alert bad" hidden></div>'}
+    ${flash ? `<div id="settings-banner" class="alert ${flash.ok ? 'info' : 'bad'}"><span>${esc(flash.text)}</span> <button class="btn sm" id="settings-close" type="button">关闭</button></div>` : '<div id="settings-banner" class="alert bad" hidden></div>'}
     <div class="alert info">这些卡片现在可以空着。线路、号码、识别、合成、模型和企微都等以后再填。本地演练默认开启，用来把产品流程跑通。</div>
     <div class="cfg-grid">${data.integrations.map((item) => card(item)).join('')}</div>`);
   if (flash) {
@@ -569,6 +585,8 @@ async function settings() {
       msg.textContent = flash.text;
     }
   }
+  const close = document.getElementById('settings-close');
+  if (close) close.onclick = () => clearSettings();
   document.querySelectorAll('[data-save]').forEach((btn) => { btn.onclick = () => saveCard(btn.dataset.save); });
   document.querySelectorAll('[data-test]').forEach((btn) => { btn.onclick = () => testCard(btn.dataset.test); });
   document.querySelectorAll('[data-load]').forEach((btn) => { btn.onclick = () => loadSaas(btn.dataset.load); });
@@ -589,7 +607,9 @@ function showCardMessage(id, text, ok) {
   }
   banner.hidden = false;
   banner.className = ok ? 'alert info' : 'alert bad';
-  banner.textContent = text;
+  banner.innerHTML = `<span></span> <button class="btn sm" id="settings-close" type="button">关闭</button>`;
+  banner.querySelector('span').textContent = text;
+  document.getElementById('settings-close').onclick = () => clearSettings();
   banner.scrollIntoView({ block: 'nearest' });
 }
 

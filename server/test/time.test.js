@@ -95,7 +95,7 @@ test('CSV 导入报出行号，导出的文件能再导入', () => {
   const exported = exportContactsCsv(db, key);
   assert.match(exported, /同意依据/);
   assert.match(exported, /活动页面勾选同意/);
-  assert.match(exported, /2026-12-01 10:00:00/);
+  assert.match(exported, /2026-12-01 10:00:00\.000/);
   const other = openDatabase(join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite'));
   ensureSeeds(other);
   const again = importContacts(other, parseContactCsv(exported), key);
@@ -114,7 +114,20 @@ test('CSV 导入报出行号，导出的文件能再导入', () => {
   const shielded = exportContactsCsv(tricky, key);
   assert.match(shielded, /'=HYPERLINK/);
   assert.match(shielded, /'\+公司/);
-  assert.match(shielded, /2026-12-01 10:00:30/);
+  assert.match(shielded, /2026-12-01 10:00:30\.000/);
+  importContacts(tricky, [{
+    name: '毫秒',
+    company: '毫秒公司',
+    phone: '13800138118',
+    product: '票务系统',
+    consent: { ...consent, grantedAt: '2026-12-01T02:00:00.123Z' }
+  }], key);
+  const withMs = exportContactsCsv(tricky, key);
+  assert.match(withMs, /2026-12-01 10:00:00\.123/);
+  const msDb = openDatabase(join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite'));
+  ensureSeeds(msDb);
+  assert.equal(importContacts(msDb, parseContactCsv(withMs), key).rejected.length, 0);
+  assert.equal(msDb.prepare(`SELECT consent_at FROM contacts WHERE name = '毫秒'`).get().consent_at, '2026-12-01T02:00:00.123Z');
   const restored = importContacts(other, parseContactCsv(shielded), key);
   assert.equal(restored.rejected.length, 0);
   const names = other.prepare('SELECT name, company FROM contacts ORDER BY created_at').all();
