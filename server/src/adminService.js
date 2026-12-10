@@ -3,7 +3,8 @@ import { PRODUCTS } from './dialogue.js';
 import { nationalMobile, maskPhone, toE164 } from './phone.js';
 import { phoneHmac, sealPhone, openPhone, isPlainPhone, keyFingerprint } from './phoneVault.js';
 import { databaseFile, tightenDbPermissions } from './db.js';
-import { encryptJson, decryptJson, verifyPassword } from './secrets.js';
+import { encryptJson, decryptJson, verifyPassword, hashPassword, passwordIsStrong } from './secrets.js';
+import { audit } from './accounts.js';
 import { INTEGRATIONS, integrationById, publicIntegration } from './integrations.js';
 import { runMediaConversation, createMockSession, createScriptAsr, createMockTts } from './pipeline.js';
 import { buildListInstancesRequest, buildCreateCampaignParams, signRpc } from './providers/aliyun.js';
@@ -52,24 +53,55 @@ export function clearLoginFailures(db, ip, username) {
 }
 
 export function login(db, username, password) {
-  const admin = db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
-  if (!admin || !verifyPassword(password, admin.password_hash)) {
+  const admin = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  if (!admin || admin.status !== '启用' || !verifyPassword(password, admin.password_hash)) {
     const err = new Error('账号或密码不正确');
     err.status = 401;
     err.code = 'BAD_LOGIN';
     throw err;
   }
   const token = randomBytes(24).toString('hex');
+  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(new Date().toISOString(), admin.id);
   db.prepare('INSERT INTO sessions (token, admin_id, expires_at) VALUES (?, ?, ?)').run(token, admin.id, Date.now() + SESSION_MS);
-  return { token, username: admin.username, expiresAt: Date.now() + SESSION_MS };
+  audit(db, { id: admin.id, username: admin.username }, '登录', '登录成功');
+  return {
+    token,
+    userId: admin.id,
+    username: admin.username,
+    role: admin.role,
+    mustChangePassword: Boolean(admin.must_change_password),
+    expiresAt: Date.now() + SESSION_MS
+  };
 }
 
 export function sessionAdmin(db, token) {
   if (!token) return null;
-  const row = db.prepare(`SELECT admins.username AS username, sessions.expires_at AS expires_at
-    FROM sessions JOIN admins ON admins.id = sessions.admin_id WHERE sessions.token = ?`).get(token);
-  if (!row || row.expires_at < Date.now()) return null;
-  return { username: row.username };
+  const row = db.prepare(`SELECT users.id AS id, users.username AS username, users.display_name AS display_name, users.role AS role,
+      users.status AS status, users.must_change_password AS must_change_password, sessions.expires_at AS expires_at
+    FROM sessions JOIN users ON users.id = sessions.admin_id WHERE sessions.token = ?`).get(token);
+  if (!row || row.expires_at < Date.now() || row.status !== '启用') return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    role: row.role,
+    mustChangePassword: Boolean(row.must_change_password)
+  };
+}
+
+export function changeOwnPassword(db, user, body, ip) {
+  const next = String(body.newPassword || '');
+  if (next !== String(body.confirm || '')) throw httpError(400, 'MISMATCH', '两次新密码不一致');
+  if (!passwordIsStrong(next)) throw httpError(400, 'WEAK_PASSWORD', '新密码至少 10 位，并且同时包含字母和数字');
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  if (!row || !verifyPassword(String(body.oldPassword || ''), row.password_hash)) {
+    const locked = recordLoginFailure(db, ip, user.username);
+    throw httpError(locked ? 429 : 401, locked ? 'LOCKED' : 'BAD_LOGIN', locked ? '登录失败次数过多，请 15 分钟后再试' : '旧密码不正确');
+  }
+  db.prepare('UPDATE users SET password_hash = ?, password_local = 1, must_change_password = 0 WHERE id = ?').run(hashPassword(next), user.id);
+  db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(user.id);
+  clearLoginFailures(db, ip, user.username);
+  audit(db, user, '账号变更', '修改了自己的密码');
 }
 
 export function logout(db, token) {
@@ -238,6 +270,10 @@ export function importContacts(db, rows, key) {
   return { accepted, rejected };
 }
 
+export function recordImport(db, user, result) {
+  audit(db, user, '导入名单', `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`);
+}
+
 export function exportContactsCsv(db, key) {
   prepareDatabase(db, key);
   const rows = db.prepare('SELECT name, company, phone, product, consent_source, consent_at FROM contacts ORDER BY created_at').all();
@@ -323,6 +359,10 @@ export function createTask(db, body, key) {
   return getTask(db, id);
 }
 
+export function recordTask(db, user, action, task) {
+  audit(db, user, action, task?.name || '');
+}
+
 function chooseContacts(db, body) {
   if (Array.isArray(body.contactIds) && body.contactIds.length) {
     const rows = body.contactIds.map((id) => db.prepare('SELECT * FROM contacts WHERE id = ?').get(id)).filter(Boolean);
@@ -347,6 +387,7 @@ export function suppressNumber(db, phone, reason, callId, key) {
   }
   db.prepare(`UPDATE task_items SET status = 'suppressed'
     WHERE status IN ('held', 'pending') AND contact_id IN (SELECT id FROM contacts WHERE phone_hmac = ?)`).run(hmac);
+  audit(db, null, '拒呼', `${maskPhone(phone)} ${reason || ''}`.trim());
 }
 
 export function listSuppressions(db, key) {
@@ -660,13 +701,20 @@ export function pauseTask(db, id) {
   return getTask(db, id);
 }
 
-export function listCalls(db, key) {
-  return db.prepare('SELECT * FROM calls ORDER BY created_at DESC').all().map((row) => publicCallRow(row, key));
+export function listCalls(db, key, user) {
+  const rows = user?.role === 'agent'
+    ? db.prepare(`SELECT DISTINCT calls.* FROM calls
+        WHERE calls.id IN (SELECT call_id FROM leads WHERE assignee_id = ? AND call_id IS NOT NULL)
+           OR calls.contact_id IN (SELECT contact_id FROM leads WHERE assignee_id = ? AND contact_id IS NOT NULL)
+        ORDER BY calls.created_at DESC`).all(user.id, user.id)
+    : db.prepare('SELECT * FROM calls ORDER BY created_at DESC').all();
+  return rows.map((row) => publicCallRow(row, key));
 }
 
-export function getCall(db, id, key) {
+export function getCall(db, id, key, user) {
   const row = db.prepare('SELECT * FROM calls WHERE id = ?').get(id);
   if (!row) throw httpError(404, 'NOT_FOUND', '没有这通通话');
+  if (user?.role === 'agent' && !listCalls(db, key, user).some((item) => item.id === id)) throw httpError(404, 'NOT_FOUND', '没有这通通话');
   return { ...publicCallRow(row, key), transcript: JSON.parse(row.transcript_json || '[]') };
 }
 
@@ -683,21 +731,52 @@ function safeRecordingUrl(url) {
   return url;
 }
 
-export function listLeads(db, key) {
-  return db.prepare('SELECT * FROM leads ORDER BY created_at DESC').all().map((row) => publicLead(row, key));
+export function listLeads(db, key, user) {
+  const rows = user?.role === 'agent'
+    ? db.prepare('SELECT * FROM leads WHERE assignee_id = ? ORDER BY created_at DESC').all(user.id)
+    : db.prepare('SELECT * FROM leads ORDER BY created_at DESC').all();
+  return rows.map((row) => publicLead(db, row, key));
 }
 
-export function setLeadStage(db, id, stage, key) {
+export function setLeadStage(db, id, stage, key, user) {
   const allowed = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   if (!allowed.includes(stage)) throw httpError(400, 'BAD_STAGE', '阶段不正确');
-  const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
-  if (!row) throw httpError(404, 'NOT_FOUND', '没有这条线索');
+  const row = ownedLead(db, id, user);
   db.prepare('UPDATE leads SET stage = ? WHERE id = ?').run(stage, id);
-  return publicLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id), key);
+  return publicLead(db, db.prepare('SELECT * FROM leads WHERE id = ?').get(id), key);
 }
 
-function publicLead(row, key) {
-  return { id: row.id, name: row.name, company: row.company, phone: maskPhone(openPhone(row.phone, key)), product: row.product, grade: row.grade, stage: row.stage, priceYuan: row.price_yuan, skuId: row.sku_id, createdAt: row.created_at };
+export function assignLead(db, id, assigneeId, key) {
+  const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  if (!row) throw httpError(404, 'NOT_FOUND', '没有这条线索');
+  if (assigneeId) {
+    const assignee = db.prepare(`SELECT id FROM users WHERE id = ? AND role = 'agent' AND status = '启用'`).get(assigneeId);
+    if (!assignee) throw httpError(400, 'BAD_ASSIGNEE', '只能分配给启用中的坐席');
+  }
+  db.prepare('UPDATE leads SET assignee_id = ? WHERE id = ?').run(assigneeId || null, id);
+  return publicLead(db, db.prepare('SELECT * FROM leads WHERE id = ?').get(id), key);
+}
+
+export function setLeadNote(db, id, note, key, user) {
+  const row = ownedLead(db, id, user);
+  db.prepare('UPDATE leads SET note = ? WHERE id = ?').run(String(note || '').slice(0, 500), row.id);
+  return publicLead(db, db.prepare('SELECT * FROM leads WHERE id = ?').get(id), key);
+}
+
+function ownedLead(db, id, user) {
+  const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  if (!row) throw httpError(404, 'NOT_FOUND', '没有这条线索');
+  if (user?.role === 'agent' && row.assignee_id !== user.id) throw httpError(404, 'NOT_FOUND', '没有这条线索');
+  return row;
+}
+
+function publicLead(db, row, key) {
+  const assignee = row.assignee_id ? db.prepare('SELECT display_name, username FROM users WHERE id = ?').get(row.assignee_id) : null;
+  return {
+    id: row.id, name: row.name, company: row.company, phone: maskPhone(openPhone(row.phone, key)), product: row.product,
+    grade: row.grade, stage: row.stage, priceYuan: row.price_yuan, skuId: row.sku_id, createdAt: row.created_at,
+    assigneeId: row.assignee_id || '', assigneeName: assignee ? (assignee.display_name || assignee.username) : '', note: row.note || ''
+  };
 }
 
 export function listWecom(db, key) {
@@ -798,7 +877,14 @@ export function saveAgent(db, body) {
   return db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
 }
 
-export function dashboard(db) {
+export function dashboard(db, user) {
+  if (user?.role === 'agent') {
+    const leads = db.prepare('SELECT COUNT(*) AS n FROM leads WHERE assignee_id = ?').get(user.id).n;
+    const calls = db.prepare(`SELECT COUNT(DISTINCT calls.id) AS n FROM calls
+      WHERE calls.id IN (SELECT call_id FROM leads WHERE assignee_id = ? AND call_id IS NOT NULL)
+         OR calls.contact_id IN (SELECT contact_id FROM leads WHERE assignee_id = ? AND contact_id IS NOT NULL)`).get(user.id, user.id).n;
+    return { contacts: 0, tasks: 0, calls, connected: 0, gradeA: 0, gradeB: 0, gradeC: 0, gradeD: 0, leads, wecomWaiting: 0, wecomSent: 0, realCalls: 0 };
+  }
   const count = (sql) => db.prepare(sql).get().n;
   const grades = db.prepare(`SELECT grade, COUNT(*) AS n FROM calls WHERE grade IS NOT NULL GROUP BY grade`).all();
   const byGrade = Object.fromEntries(grades.map((row) => [row.grade, row.n]));

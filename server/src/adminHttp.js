@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as svc from './adminService.js';
+import * as accounts from './accounts.js';
 
 const files = {
   '/admin/': fileUrl('../public/index.html'),
@@ -136,133 +137,223 @@ export async function handleAdmin(req, res, ctx) {
     }
     const deps = { fetch: ctx.fetchImpl, outboundLive: ctx.outboundLive === true };
     if (req.method === 'GET' && url.pathname === '/api/admin/me') {
-      sendJson(res, 200, { username: admin.username, live: deps.outboundLive });
+      accounts.assertPerm(admin, 'session.read');
+      sendJson(res, 200, { username: admin.username, displayName: admin.displayName, role: admin.role, mustChangePassword: admin.mustChangePassword, live: deps.outboundLive });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/password') {
+      accounts.assertPerm(admin, 'self.password');
+      svc.changeOwnPassword(ctx.db, admin, await readJson(req), clientIp(req));
+      sendJson(res, 200, { ok: true, message: '密码已更新，请重新登录' }, { 'Set-Cookie': sessionCookie('', ctx.cookieSecure, true) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/integrations') {
+      accounts.assertPerm(admin, 'settings.read');
       sendJson(res, 200, { integrations: svc.listIntegrations(ctx.db, ctx.key) });
       return true;
     }
     const save = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)$/);
     if (req.method === 'PUT' && save) {
+      accounts.assertPerm(admin, 'settings.write');
       const body = await readJson(req);
       sendJson(res, 200, { integration: svc.saveIntegration(ctx.db, ctx.key, decodeURIComponent(save[1]), body) });
+      accounts.audit(ctx.db, admin, '改平台配置', decodeURIComponent(save[1]));
       return true;
     }
     const test = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/test$/);
     if (req.method === 'POST' && test) {
+      accounts.assertPerm(admin, 'settings.write');
       sendJson(res, 200, await svc.testIntegration(ctx.db, ctx.key, decodeURIComponent(test[1]), deps));
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/dashboard') {
-      sendJson(res, 200, svc.dashboard(ctx.db));
+      accounts.assertPerm(admin, 'dashboard.read');
+      sendJson(res, 200, svc.dashboard(ctx.db, admin));
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/contacts/export') {
+      accounts.assertPerm(admin, 'export');
       const csv = svc.exportContactsCsv(ctx.db, ctx.key);
+      accounts.audit(ctx.db, admin, '导出名单', '导出明文号码');
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="contacts.csv"' });
       res.end(csv);
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/contacts') {
+      accounts.assertPerm(admin, 'contacts.read');
       sendJson(res, 200, { contacts: svc.listContacts(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/contacts') {
+      accounts.assertPerm(admin, 'contacts.write');
       const body = await readJson(req);
       const result = svc.importContacts(ctx.db, body.rows || [], ctx.key);
+      svc.recordImport(ctx.db, admin, result);
       sendJson(res, result.accepted.length ? 201 : 400, result);
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/scripts') {
+      accounts.assertPerm(admin, 'scripts.read');
       sendJson(res, 200, { scripts: svc.listScripts(ctx.db) });
       return true;
     }
     const script = url.pathname.match(/^\/api\/admin\/scripts\/([^/]+)$/);
     if (req.method === 'PUT' && script) {
+      accounts.assertPerm(admin, 'scripts.write');
       const body = await readJson(req);
       sendJson(res, 200, { script: svc.saveScript(ctx.db, decodeURIComponent(script[1]), body) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/tasks') {
+      accounts.assertPerm(admin, 'tasks.read');
       sendJson(res, 200, { tasks: svc.listTasks(ctx.db) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/tasks') {
+      accounts.assertPerm(admin, 'tasks.write');
       const body = await readJson(req);
-      sendJson(res, 201, { task: svc.createTask(ctx.db, body, ctx.key) });
+      const task = svc.createTask(ctx.db, body, ctx.key);
+      svc.recordTask(ctx.db, admin, '创建任务', task);
+      sendJson(res, 201, { task });
       return true;
     }
     const start = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/start$/);
     if (req.method === 'POST' && start) {
-      sendJson(res, 200, { task: await svc.startTask(ctx.db, ctx.key, decodeURIComponent(start[1]), deps) });
+      accounts.assertPerm(admin, 'tasks.write');
+      const task = await svc.startTask(ctx.db, ctx.key, decodeURIComponent(start[1]), deps);
+      svc.recordTask(ctx.db, admin, '启动任务', task);
+      sendJson(res, 200, { task });
       return true;
     }
     const pause = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/pause$/);
     if (req.method === 'POST' && pause) {
-      sendJson(res, 200, { task: svc.pauseTask(ctx.db, decodeURIComponent(pause[1])) });
+      accounts.assertPerm(admin, 'tasks.write');
+      const task = svc.pauseTask(ctx.db, decodeURIComponent(pause[1]));
+      svc.recordTask(ctx.db, admin, '暂停任务', task);
+      sendJson(res, 200, { task });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/suppressions') {
+      accounts.assertPerm(admin, 'suppressions.read');
       sendJson(res, 200, { suppressions: svc.listSuppressions(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/calls') {
-      sendJson(res, 200, { calls: svc.listCalls(ctx.db, ctx.key) });
+      accounts.assertAny(admin, ['calls.read', 'calls.own']);
+      sendJson(res, 200, { calls: svc.listCalls(ctx.db, ctx.key, admin) });
       return true;
     }
     const call = url.pathname.match(/^\/api\/admin\/calls\/([^/]+)$/);
     if (req.method === 'GET' && call) {
-      sendJson(res, 200, { call: svc.getCall(ctx.db, decodeURIComponent(call[1]), ctx.key) });
+      accounts.assertAny(admin, ['calls.read', 'calls.own']);
+      sendJson(res, 200, { call: svc.getCall(ctx.db, decodeURIComponent(call[1]), ctx.key, admin) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/leads') {
-      sendJson(res, 200, { leads: svc.listLeads(ctx.db, ctx.key) });
+      accounts.assertAny(admin, ['leads.read', 'leads.own']);
+      sendJson(res, 200, { leads: svc.listLeads(ctx.db, ctx.key, admin) });
       return true;
     }
     const stage = url.pathname.match(/^\/api\/admin\/leads\/([^/]+)\/stage$/);
     if (req.method === 'POST' && stage) {
+      accounts.assertPerm(admin, 'leads.write');
       const body = await readJson(req);
-      sendJson(res, 200, { lead: svc.setLeadStage(ctx.db, decodeURIComponent(stage[1]), body.stage, ctx.key) });
+      sendJson(res, 200, { lead: svc.setLeadStage(ctx.db, decodeURIComponent(stage[1]), body.stage, ctx.key, admin) });
+      return true;
+    }
+    const assign = url.pathname.match(/^\/api\/admin\/leads\/([^/]+)\/assign$/);
+    if (req.method === 'POST' && assign) {
+      accounts.assertPerm(admin, 'leads.assign');
+      const body = await readJson(req);
+      sendJson(res, 200, { lead: svc.assignLead(ctx.db, decodeURIComponent(assign[1]), body.userId || '', ctx.key) });
+      return true;
+    }
+    const note = url.pathname.match(/^\/api\/admin\/leads\/([^/]+)\/note$/);
+    if (req.method === 'POST' && note) {
+      accounts.assertAny(admin, ['leads.note', 'leads.write']);
+      const body = await readJson(req);
+      sendJson(res, 200, { lead: svc.setLeadNote(ctx.db, decodeURIComponent(note[1]), body.note, ctx.key, admin) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/wecom') {
+      accounts.assertPerm(admin, 'wecom.read');
       sendJson(res, 200, { queue: svc.listWecom(ctx.db, ctx.key) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/wecom/process') {
+      accounts.assertPerm(admin, 'wecom.write');
       sendJson(res, 200, await svc.processWecom(ctx.db, ctx.key, deps));
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/threads') {
+      accounts.assertPerm(admin, 'inbox.read');
       sendJson(res, 200, { threads: svc.listThreads(ctx.db) });
       return true;
     }
     const thread = url.pathname.match(/^\/api\/admin\/threads\/([^/]+)$/);
     if (req.method === 'GET' && thread) {
+      accounts.assertPerm(admin, 'inbox.read');
       sendJson(res, 200, { thread: svc.getThread(ctx.db, decodeURIComponent(thread[1])) });
       return true;
     }
     if (req.method === 'POST' && thread) {
+      accounts.assertPerm(admin, 'inbox.write');
       const body = await readJson(req);
       sendJson(res, 200, { thread: svc.postThreadMessage(ctx.db, ctx.key, decodeURIComponent(thread[1]), body.text) });
       return true;
     }
     const handoff = url.pathname.match(/^\/api\/admin\/threads\/([^/]+)\/handoff$/);
     if (req.method === 'POST' && handoff) {
+      accounts.assertPerm(admin, 'inbox.write');
       sendJson(res, 200, { thread: svc.handoffThread(ctx.db, decodeURIComponent(handoff[1])) });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/market') {
+      accounts.assertPerm(admin, 'market.read');
       sendJson(res, 200, { skus: svc.listSkus(ctx.db), agents: svc.listAgents(ctx.db) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/skus') {
+      accounts.assertPerm(admin, 'market.write');
       sendJson(res, 201, { sku: svc.saveSku(ctx.db, await readJson(req)) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/agents') {
+      accounts.assertPerm(admin, 'market.write');
       sendJson(res, 201, { agent: svc.saveAgent(ctx.db, await readJson(req)) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/users') {
+      accounts.assertPerm(admin, 'users.write');
+      sendJson(res, 200, { users: accounts.listUsers(ctx.db) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/users') {
+      accounts.assertPerm(admin, 'users.write');
+      sendJson(res, 201, { user: accounts.createUser(ctx.db, admin, await readJson(req)) });
+      return true;
+    }
+    const userUpdate = url.pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if (req.method === 'POST' && userUpdate) {
+      accounts.assertPerm(admin, 'users.write');
+      sendJson(res, 200, { user: accounts.updateUser(ctx.db, admin, decodeURIComponent(userUpdate[1]), await readJson(req)) });
+      return true;
+    }
+    const userReset = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset$/);
+    if (req.method === 'POST' && userReset) {
+      accounts.assertPerm(admin, 'users.write');
+      const body = await readJson(req);
+      sendJson(res, 200, { user: accounts.resetUserPassword(ctx.db, admin, decodeURIComponent(userReset[1]), String(body.password || '')) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/assignees') {
+      accounts.assertPerm(admin, 'leads.assign');
+      sendJson(res, 200, { users: accounts.listAssignees(ctx.db) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/audit') {
+      accounts.assertPerm(admin, 'audit.read');
+      sendJson(res, 200, { logs: accounts.listAudit(ctx.db) });
       return true;
     }
     sendJson(res, 404, { error: 'NOT_FOUND' });

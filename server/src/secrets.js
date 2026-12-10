@@ -49,6 +49,11 @@ export function verifyPassword(password, stored) {
   return timingSafeEqual(hash, expected);
 }
 
+export function passwordIsStrong(password) {
+  const text = String(password || '');
+  return text.length >= 10 && /[A-Za-z]/.test(text) && /\d/.test(text);
+}
+
 export function maskSecret(value) {
   const text = String(value || '');
   if (!text) return '';

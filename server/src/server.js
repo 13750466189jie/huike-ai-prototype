@@ -37,7 +37,7 @@ try {
 if (prepared?.reencrypted) {
   console.log('已用新密钥重写手机号和平台密钥。请去掉 PREVIOUS_CONFIG_ENCRYPTION_KEY 和 REENCRYPT_CONFIRM 后再对外启动。');
 }
-ensureAdmin(db, env.adminUser, env.adminPassword);
+ensureAdmin(db, env.adminUser, env.adminPassword, { reset: process.env.ADMIN_PASSWORD_RESET === 'yes' });
 ensureSeeds(db);
 env.admin = {
   db,

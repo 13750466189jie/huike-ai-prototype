@@ -180,15 +180,49 @@ function ensureColumn(db, table, name, definition) {
   if (!cols.some((col) => col.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
 }
 
-export function ensureAdmin(db, username, password) {
-  const existing = db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
+export function ensureAdmin(db, username, password, options = {}) {
+  db.exec(`CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT '启用',
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    password_local INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
+  ensureColumn(db, 'leads', 'assignee_id', 'assignee_id TEXT');
+  ensureColumn(db, 'leads', 'note', 'note TEXT NOT NULL DEFAULT \'\'');
+  const admins = db.prepare('SELECT * FROM admins').all();
+  const copy = db.prepare(`INSERT OR IGNORE INTO users (id, username, display_name, role, password_hash, status, must_change_password, password_local, created_at)
+    VALUES (?, ?, ?, 'admin', ?, '启用', 0, 0, ?)`);
+  for (const row of admins) copy.run(row.id, row.username, row.username, row.password_hash, row.created_at);
+  const name = username || 'admin';
+  const existing = db.prepare('SELECT * FROM users WHERE username = ?').get(name);
   if (!existing) {
     const id = cryptoId();
-    db.prepare('INSERT INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)').run(id, username, hashPassword(password), new Date().toISOString());
+    const hash = hashPassword(password);
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO users (id, username, display_name, role, password_hash, status, must_change_password, password_local, created_at)
+      VALUES (?, ?, ?, 'admin', ?, '启用', 0, 0, ?)`).run(id, name, name, hash, now);
+    db.prepare(`INSERT OR IGNORE INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)`).run(id, name, hash, now);
     return id;
   }
-  if (!verifyPassword(password, existing.password_hash)) {
-    db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(password), existing.id);
+  const force = options.reset === true;
+  if (force || (!existing.password_local && !verifyPassword(password, existing.password_hash))) {
+    const hash = hashPassword(password);
+    db.prepare('UPDATE users SET password_hash = ?, password_local = 0, must_change_password = 0 WHERE id = ?').run(hash, existing.id);
+    db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hash, existing.id);
     db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(existing.id);
   }
   return existing.id;

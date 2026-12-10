@@ -1,19 +1,23 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (s) => document.querySelector(s);
 const NAV = [
-  ['获客', 'dashboard', '数据看板'],
-  ['获客', 'contacts', '名单导入'],
-  ['获客', 'tasks', '外呼任务'],
-  ['获客', 'scripts', 'AI话术'],
-  ['获客', 'calls', '通话记录'],
-  ['获客', 'blocklist', '拒呼名单'],
-  ['转化', 'leads', '线索池'],
-  ['转化', 'knowledge', '知识库'],
-  ['转化', 'wecom', '自动加微信'],
-  ['转化', 'inbox', '微信AI接待'],
-  ['变现', 'market', '线索售卖'],
-  ['系统', 'settings', '平台接入']
+  ['获客', 'dashboard', '数据看板', ['admin', 'ops', 'agent']],
+  ['获客', 'contacts', '名单导入', ['admin', 'ops']],
+  ['获客', 'tasks', '外呼任务', ['admin', 'ops']],
+  ['获客', 'scripts', 'AI话术', ['admin', 'ops']],
+  ['获客', 'calls', '通话记录', ['admin', 'ops', 'agent']],
+  ['获客', 'blocklist', '拒呼名单', ['admin']],
+  ['转化', 'leads', '线索池', ['admin', 'ops', 'agent']],
+  ['转化', 'knowledge', '知识库', ['admin', 'ops']],
+  ['转化', 'wecom', '自动加微信', ['admin', 'ops']],
+  ['转化', 'inbox', '微信AI接待', ['admin', 'ops']],
+  ['变现', 'market', '线索售卖', ['admin']],
+  ['系统', 'settings', '平台接入', ['admin']],
+  ['系统', 'accounts', '账号管理', ['admin']],
+  ['系统', 'audit', '操作日志', ['admin']]
 ];
+const ROLE_NAME = { admin: '管理员', ops: '运营', agent: '坐席' };
+let me = { role: 'admin', username: '' };
 
 function speaker(role) {
   if (role === 'ai' || role === 'agent') return 'AI';
@@ -64,33 +68,68 @@ function showLogin() {
 }
 
 async function boot() {
-  const me = await api('/api/admin/me');
+  me = await api('/api/admin/me');
   $('#shell').hidden = false;
-  $('#who').textContent = me.username;
-  $('#avatar').textContent = (me.username || '管').slice(0, 1);
+  $('#who').textContent = me.displayName || me.username;
+  $('#role-label').textContent = ROLE_NAME[me.role] || '已登录';
+  $('#avatar').textContent = (me.displayName || me.username || '管').slice(0, 1);
   $('#live-label').textContent = me.live ? '真实拨号已打开' : '真实拨号关闭，不会打出电话';
   $('#logout').onclick = async () => { await api('/api/admin/logout', { method: 'POST' }); showLogin(); };
-  window.addEventListener('hashchange', render);
+  $('#password').onclick = () => showPassword(false);
+  $('#nav-toggle').onclick = () => $('#shell').classList.toggle('nav-open');
+  if (!boot.bound) {
+    window.addEventListener('hashchange', () => { $('#shell').classList.remove('nav-open'); render(); });
+    boot.bound = true;
+  }
+  if (me.mustChangePassword) showPassword(true);
   if (!location.hash) location.hash = '#/dashboard';
   render();
 }
 
+function showPassword(force) {
+  const box = document.createElement('div');
+  box.className = 'pass-screen';
+  box.innerHTML = `<form class="pass-card" id="pass-form">
+    <h2>${force ? '请先修改初始密码' : '修改密码'}</h2>
+    <p class="muted">至少 10 位，并且同时包含字母和数字。修改后需要重新登录。</p>
+    <div class="fi"><label>旧密码</label><input id="old-pass" type="password" autocomplete="current-password"></div>
+    <div class="fi"><label>新密码</label><input id="new-pass" type="password" autocomplete="new-password"></div>
+    <div class="fi"><label>确认新密码</label><input id="new-pass2" type="password" autocomplete="new-password"></div>
+    <p id="pass-err" class="small" style="color:var(--err);min-height:1.2em"></p>
+    <div class="btns"><button class="btn pr" type="submit">保存</button>${force ? '' : '<button class="btn" id="pass-cancel" type="button">取消</button>'}</div>
+  </form>`;
+  document.body.appendChild(box);
+  if (!force) $('#pass-cancel').onclick = () => box.remove();
+  $('#pass-form').onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api('/api/admin/password', { method: 'POST', body: { oldPassword: $('#old-pass').value, newPassword: $('#new-pass').value, confirm: $('#new-pass2').value } });
+      box.remove();
+      showLogin();
+    } catch (err) {
+      $('#pass-err').textContent = err.message;
+    }
+  };
+}
+
 function render() {
   const id = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
+  const visible = NAV.filter((item) => item[3].includes(me.role));
   let group = '';
-  $('#nav').innerHTML = NAV.map(([g, key, name]) => {
+  $('#nav').innerHTML = visible.map(([g, key, name]) => {
     const head = g === group ? '' : `<div class="ng">${g}</div>`;
     group = g;
     return `${head}<a href="#/${key}" class="${key === id ? 'on' : ''}">${name}</a>`;
   }).join('') + '<div class="ng">文档</div><a href="/prototype/#/doc" target="_blank" rel="noopener">产品方案</a>';
   const current = NAV.find((item) => item[1] === id);
-  $('#crumb').innerHTML = `趣获客 AI / <b>${current ? current[2] : ''}</b>`;
-  const pages = { dashboard, contacts, tasks, scripts, calls, blocklist, leads, wecom, inbox, knowledge, market, settings };
-  (pages[id] || dashboard)().catch((err) => { $('#view').innerHTML = `<div class="alert">${esc(err.message)}</div>`; });
+  const allowed = current && current[3].includes(me.role);
+  $('#crumb').innerHTML = `趣获客 AI / <b>${allowed ? current[2] : '数据看板'}</b>`;
+  const pages = { dashboard, contacts, tasks, scripts, calls, blocklist, leads, wecom, inbox, knowledge, market, settings, accounts, audit };
+  (allowed ? pages[id] : dashboard)().catch((err) => { $('#view').innerHTML = `<div class="sheet"><div class="alert">${esc(err.message)}</div></div>`; });
 }
 
 function page(title, desc, body) {
-  $('#view').innerHTML = `<div class="ph"><div><h1>${title}</h1><p>${desc}</p></div></div>${body}`;
+  $('#view').innerHTML = `<div class="sheet"><div class="ph"><div><h1>${title}</h1><p>${desc}</p></div></div>${body}</div>`;
 }
 
 async function dashboard() {
@@ -225,9 +264,11 @@ async function knowledge() {
 
 async function leads() {
   const data = await api('/api/admin/leads');
-  page('线索池', 'A/B 通话自动入库。价格来自线索商品，未配置企业微信时不会发出获客链接。', `
-    <div class="card"><table><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>标价</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${row.priceYuan ?? '—'}</td><td><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></td></tr>`).join('') || '<tr><td colspan="7">还没有线索</td></tr>'}
+  const assignees = me.role === 'agent' ? { users: [] } : await api('/api/admin/assignees');
+  const canAssign = me.role !== 'agent';
+  page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
+    <div class="card"><table><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td><input data-note="${row.id}" value="${esc(row.note || '')}" placeholder="备注"> <button class="btn sm" data-save-note="${row.id}" type="button">保存</button></td><td>${canAssign ? `<select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select> <button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
@@ -238,6 +279,71 @@ async function leads() {
       leads();
     };
   });
+  document.querySelectorAll('[data-assign]').forEach((select) => {
+    select.onchange = async () => {
+      await api(`/api/admin/leads/${select.dataset.assign}/assign`, { method: 'POST', body: { userId: select.value } });
+      leads();
+    };
+  });
+  document.querySelectorAll('[data-save-note]').forEach((btn) => {
+    btn.onclick = async () => {
+      const input = document.querySelector(`[data-note="${btn.dataset.saveNote}"]`);
+      await api(`/api/admin/leads/${btn.dataset.saveNote}/note`, { method: 'POST', body: { note: input.value } });
+      leads();
+    };
+  });
+}
+
+async function accounts() {
+  const data = await api('/api/admin/users');
+  page('账号管理', '新建账号后，对方第一次登录必须修改密码。停用会立刻让该账号的登录失效。', `
+    <div class="card"><h3>新建账号</h3>
+      <div class="grid g4">
+        <div class="fi"><label>用户名</label><input id="u-name" placeholder="例如 sales01"></div>
+        <div class="fi"><label>显示名</label><input id="u-display" placeholder="张三"></div>
+        <div class="fi"><label>角色</label><select id="u-role"><option value="ops">运营</option><option value="agent">坐席</option><option value="admin">管理员</option></select></div>
+        <div class="fi"><label>初始密码</label><input id="u-pass" type="password" placeholder="至少10位，含字母和数字"></div>
+      </div>
+      <button class="btn pr" id="u-add" type="button">创建</button>
+      <p id="u-msg" class="small muted"></p>
+    </div>
+    <div class="card"><table><tr><th>账号</th><th>角色</th><th>状态</th><th>最后登录</th><th></th></tr>
+      ${data.users.map((user) => `<tr><td><b>${esc(user.displayName)}</b><div class="small muted">${esc(user.username)}</div></td><td><select data-role="${user.id}">${['admin', 'ops', 'agent'].map((role) => `<option value="${role}" ${user.role === role ? 'selected' : ''}>${ROLE_NAME[role]}</option>`).join('')}</select></td><td>${esc(user.status)}</td><td class="small">${esc(beijing(user.lastLoginAt))}</td><td><button class="btn sm" data-toggle="${user.id}" data-status="${user.status === '启用' ? '停用' : '启用'}" type="button">${user.status === '启用' ? '停用' : '启用'}</button> <button class="btn sm" data-reset="${user.id}" type="button">重置密码</button></td></tr>`).join('')}
+    </table></div>`);
+  $('#u-add').onclick = async () => {
+    try {
+      await api('/api/admin/users', { method: 'POST', body: { username: $('#u-name').value, displayName: $('#u-display').value, role: $('#u-role').value, password: $('#u-pass').value } });
+      accounts();
+    } catch (err) { $('#u-msg').textContent = err.message; }
+  };
+  document.querySelectorAll('[data-role]').forEach((select) => {
+    select.onchange = async () => {
+      try { await api(`/api/admin/users/${select.dataset.role}`, { method: 'POST', body: { role: select.value } }); accounts(); }
+      catch (err) { alert(err.message); accounts(); }
+    };
+  });
+  document.querySelectorAll('[data-toggle]').forEach((btn) => {
+    btn.onclick = async () => {
+      try { await api(`/api/admin/users/${btn.dataset.toggle}`, { method: 'POST', body: { status: btn.dataset.status } }); accounts(); }
+      catch (err) { alert(err.message); }
+    };
+  });
+  document.querySelectorAll('[data-reset]').forEach((btn) => {
+    btn.onclick = async () => {
+      const password = window.prompt('输入新的初始密码（至少 10 位，含字母和数字）');
+      if (!password) return;
+      try { await api(`/api/admin/users/${btn.dataset.reset}/reset`, { method: 'POST', body: { password } }); accounts(); }
+      catch (err) { alert(err.message); }
+    };
+  });
+}
+
+async function audit() {
+  const data = await api('/api/admin/audit');
+  page('操作日志', '记录登录、导入、任务、导出、拒呼、平台配置和账号变更。', `
+    <div class="card"><table><tr><th>时间（北京时间）</th><th>谁</th><th>动作</th><th>说明</th></tr>
+      ${data.logs.map((row) => `<tr><td class="small">${esc(beijing(row.createdAt))}</td><td>${esc(row.username)}</td><td>${esc(row.action)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="4">还没有记录</td></tr>'}
+    </table></div>`);
 }
 
 async function wecom() {
