@@ -21,6 +21,8 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
   ensureSeeds(db);
   db.prepare(`INSERT INTO leads (id, name, company, phone, product, grade, stage, created_at, assignee_id, note)
     VALUES ('lead-1', '宽表客户', '公司', '13800138000', '票务系统', 'A', '新线索', '2026-12-01T00:00:00.000Z', '', '这是一段很长的跟进备注，应该单行省略，不能竖着排下来挡住后面的按钮')`).run();
+  db.prepare(`INSERT INTO leads (id, name, company, phone, product, grade, stage, created_at, assignee_id, note)
+    VALUES ('lead-2', '下一行', '公司', '13800138001', '票务系统', 'B', '新线索', '2026-12-01T00:00:00.000Z', '', '')`).run();
   const app = createApp({
     outboundLive: false,
     apiToken: '',
@@ -76,14 +78,14 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.waitForSelector('#view table.fit');
     const fits = await wide.locator('#view .card').first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
     assert.equal(fits, true);
-    const noteStyle = await wide.locator('.lead-table [data-open-note]').evaluate((el) => ({
+    const noteStyle = await wide.locator('.lead-table [data-open-note="lead-1"]').evaluate((el) => ({
       whiteSpace: getComputedStyle(el).whiteSpace,
       singleLine: el.scrollHeight <= el.clientHeight + 2
     }));
     assert.equal(noteStyle.whiteSpace, 'nowrap');
     assert.equal(noteStyle.singleLine, true);
-    assert.equal(await wide.locator('.lead-table .lead-time').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
-    await wide.locator('.lead-table [data-open-note]').click();
+    assert.equal(await wide.locator('.lead-table tr').nth(1).locator('.lead-time').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
+    await wide.locator('.lead-table [data-open-note="lead-1"]').click();
     const overlap = await wide.evaluate(() => {
       const editor = document.querySelector('.lead-table .note-editor').getBoundingClientRect();
       const hits = (selector) => {
@@ -155,9 +157,14 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.setInputFiles('#c-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司\n') });
     await wide.click('#c-csv');
     await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('表头'));
-    await wide.setInputFiles('#c-file', { name: 'row.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司,手机号,产品,同意来源,同意依据,同意时间\n甲,甲公司,13800139999,票务系统,表单留资,表单勾选同意电话联系,2026-02-30 10:00\n') });
+    await wide.setInputFiles('#c-file', { name: 'row.csv', mimeType: 'text/csv', buffer: Buffer.from('姓名,公司,手机号,产品,同意来源,同意依据,同意时间\n甲,甲公司,13800139999,票务系统,表单留资,表单勾选同意电话联系,2026-02-30 10:00\n乙,乙公司,13800139998,票务系统,表单留资,表单勾选同意电话联系,2026-12-01 25:00\n') });
     await wide.click('#c-csv');
-    await wide.waitForFunction(() => (document.querySelector('#c-msg')?.textContent || '').includes('第 2 行'));
+    await wide.waitForFunction(() => {
+      const el = document.querySelector('#c-msg');
+      if (!el) return false;
+      const text = el.textContent || '';
+      return text.includes('第 2 行') && text.includes('第 3 行') && el.classList.contains('bad') && getComputedStyle(el).whiteSpace === 'pre-line';
+    });
     await wide.setViewportSize({ width: 390, height: 800 });
     await wide.goto(`${base}/admin/#/leads`, { waitUntil: 'networkidle' });
     await wide.waitForSelector('.lead-card');
@@ -167,6 +174,32 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.locator('.lead-table [data-open-note="lead-1"]').click();
     const noteBox = await wide.locator('.lead-table [data-note="lead-1"]').boundingBox();
     assert.ok(noteBox.width >= 200);
+    for (const width of [1280, 1440, 1920]) {
+      await wide.setViewportSize({ width, height: 800 });
+      const box = await wide.locator('.lead-table [data-note="lead-1"]').boundingBox();
+      assert.ok(box && box.width + 0.5 >= noteBox.width, `${width} 宽的备注框 ${box && box.width} 比 768 的 ${noteBox.width} 窄`);
+    }
+    await wide.setViewportSize({ width: 1280, height: 800 });
+    const covered = await wide.evaluate(() => {
+      const editor = document.querySelector('.lead-table [data-note="lead-1"]').closest('.note-editor').getBoundingClientRect();
+      const next = document.querySelector('.lead-table [data-open-note="lead-2"]').getBoundingClientRect();
+      return editor.left < next.right - 1 && editor.right > next.left + 1 && editor.top < next.bottom - 1 && editor.bottom > next.top + 1;
+    });
+    assert.equal(covered, false);
+    for (const width of [1440, 390]) {
+      await wide.setViewportSize({ width, height: 800 });
+      await wide.goto(`${base}/admin/#/settings`, { waitUntil: 'networkidle' });
+      await wide.click('#card-yunfu-saas-mcp [data-load]');
+      await wide.waitForFunction(() => {
+        const banner = document.querySelector('#settings-banner');
+        return banner && !banner.hidden && banner.textContent.includes('密钥');
+      });
+      const visible = await wide.evaluate(() => {
+        const banner = document.querySelector('#settings-banner').getBoundingClientRect();
+        return banner.top < window.innerHeight && banner.bottom > 0 && banner.height > 8;
+      });
+      assert.equal(visible, true, `${width} 宽时接入提示不在首屏`);
+    }
     await wide.close();
   } finally {
     await browser.close();

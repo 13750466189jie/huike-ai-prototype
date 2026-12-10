@@ -29,20 +29,19 @@ body{display:block;overflow-x:hidden}
 .note-cell{position:relative}
 .note-open{display:block;width:100%;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
 .lead-time{white-space:nowrap}
-.note-editor{position:absolute;z-index:6;left:0;top:100%;width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;box-shadow:0 8px 24px rgba(15,23,42,.12)}
-.note-editor textarea{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:72px}
+.note-editor{position:static;width:100%;box-sizing:border-box;background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;margin-top:8px}
+.note-editor textarea{display:block;width:max(100%,200px);min-width:200px;box-sizing:border-box;min-height:72px}
 .lead-cards{display:none}
 .lead-card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-bottom:12px}
-.lead-card .note-editor{position:static;width:100%;margin-top:8px}
 .lead-card .note-editor textarea{min-width:200px;width:100%}
 #view .card:has(table.fit){overflow:visible}
+.import-msg{white-space:pre-line;margin-top:8px;min-height:1.2em}
+.import-msg.bad,.alert.bad{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:8px;padding:8px 10px;font-weight:700}
+#settings-banner{position:sticky;top:0;z-index:8}
+.cfg-card [data-msg].alert{display:block;margin-top:8px}
 @media (max-width:500px){
   .lead-table{display:none}
   .lead-cards{display:block}
-}
-@media (min-width:501px) and (max-width:900px){
-  .lead-table .note-editor{left:auto;right:0;width:200px}
-  .lead-table .note-editor textarea{min-width:200px;width:200px}
 }
 @media(max-width:800px){
   .crumb-wide{display:none}

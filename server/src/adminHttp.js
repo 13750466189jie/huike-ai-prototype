@@ -147,7 +147,7 @@ export async function handleAdmin(req, res, ctx) {
     const options = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/options$/);
     if (req.method === 'POST' && options) {
       accounts.assertPerm(admin, 'settings.write');
-      sendJson(res, 200, await svc.loadSaasOptions(ctx.db, ctx.key, deps));
+      sendJson(res, 200, await svc.loadSaasOptions(ctx.db, ctx.key, decodeURIComponent(options[1]), deps));
       return true;
     }
     const test = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/test$/);

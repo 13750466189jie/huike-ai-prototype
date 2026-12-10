@@ -366,14 +366,14 @@ export function exportContactsCsv(db, key) {
 
 function csvCell(value) {
   let text = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  if (/^'*[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
 
 function unshieldCsv(value) {
   const text = String(value ?? '');
-  return /^'[=+\-@\t\r]/.test(text) ? text.slice(1) : text;
+  return /^'+[=+\-@\t\r]/.test(text) ? text.slice(1) : text;
 }
 
 export function listContacts(db, key) {
@@ -692,9 +692,11 @@ export function persistCallOutcome(db, input, key) {
   const phone = nationalMobile(input.phone);
   const recordingUrl = input.recordingUrl && /^https?:\/\//i.test(input.recordingUrl) ? input.recordingUrl : null;
   const hmac = phoneHmac(phone, key);
-  const existing = input.callId
-    ? db.prepare('SELECT * FROM calls WHERE id = ?').get(input.callId)
-    : db.prepare('SELECT * FROM calls WHERE phone_hmac = ? ORDER BY created_at DESC LIMIT 1').get(hmac);
+  const existing = input.providerCallId
+    ? db.prepare('SELECT * FROM calls WHERE provider = ? AND provider_call_id = ?').get(input.provider || '', input.providerCallId)
+    : input.callId
+      ? db.prepare('SELECT * FROM calls WHERE id = ?').get(input.callId)
+      : db.prepare('SELECT * FROM calls WHERE phone_hmac = ? ORDER BY created_at DESC LIMIT 1').get(hmac);
   let id = existing?.id;
   if (existing) {
     db.prepare(`UPDATE calls SET grade = ?, grade_reason = ?, recording_url = ?, provider = ?, transcript_json = ? WHERE id = ?`).run(
@@ -706,11 +708,21 @@ export function persistCallOutcome(db, input, key) {
       existing.id
     );
     if (!existing.phone_hmac) db.prepare('UPDATE calls SET phone = ?, phone_hmac = ? WHERE id = ?').run(sealPhone(phone, key), hmac, existing.id);
+    if (input.providerCallId) {
+      db.prepare(`UPDATE calls SET provider_task_id = ?, provider_call_id = ?, provider_intention = ?, synced_at = ? WHERE id = ?`).run(
+        input.providerTaskId || existing.provider_task_id || null,
+        input.providerCallId,
+        input.providerIntention || existing.provider_intention || null,
+        new Date().toISOString(),
+        existing.id
+      );
+    }
   } else {
     id = randomUUID();
-    db.prepare(`INSERT INTO calls (id, task_id, contact_id, name, company, phone, phone_hmac, product, provider, status, grade, grade_reason, transcript_json, recommend_wecom, real_call, recording_url, created_at)
-      VALUES (?, NULL, NULL, ?, '', ?, ?, ?, ?, 'completed', ?, ?, ?, 0, ?, ?, ?)`).run(
+    db.prepare(`INSERT INTO calls (id, task_id, contact_id, name, company, phone, phone_hmac, product, provider, status, grade, grade_reason, transcript_json, recommend_wecom, real_call, recording_url, provider_task_id, provider_call_id, provider_intention, synced_at, created_at)
+      VALUES (?, ?, NULL, ?, '', ?, ?, ?, ?, 'completed', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`).run(
       id,
+      input.taskId || null,
       String(input.name || '').slice(0, 40),
       sealPhone(phone, key),
       hmac,
@@ -721,6 +733,10 @@ export function persistCallOutcome(db, input, key) {
       JSON.stringify(input.transcript || []),
       input.provider === 'drill' || input.provider === 'mock' ? 0 : 1,
       recordingUrl,
+      input.providerTaskId || null,
+      input.providerCallId || null,
+      input.providerIntention || null,
+      input.providerCallId ? new Date().toISOString() : null,
       new Date().toISOString()
     );
   }
@@ -1057,21 +1073,27 @@ export function dashboard(db, user) {
   };
 }
 
+function beijingDay(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
 function saasKeyWarning(db) {
   const row = db.prepare(`SELECT fields_json FROM integrations WHERE id = 'yunfu-saas-mcp'`).get();
   if (!row) return '';
   let fields = {};
   try { fields = JSON.parse(row.fields_json || '{}'); } catch { return ''; }
-  if (!fields.keyExpiresAt) return '';
-  const when = Date.parse(`${fields.keyExpiresAt}T00:00:00+08:00`);
-  if (!Number.isFinite(when)) return '';
-  const days = (when - Date.now()) / 86400000;
-  if (days < 0) return '云蝠接口密钥已过期，请在平台接入里更换。页面不显示密钥。';
-  if (days <= 7) return `云蝠接口密钥将在 ${Math.max(1, Math.ceil(days))} 天内到期，请提前更换。`;
+  const exp = String(fields.keyExpiresAt || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) return '';
+  const today = beijingDay();
+  if (exp === today) return '云蝠接口密钥今天到期，请尽快更换。页面不显示密钥。';
+  if (exp < today) return '云蝠接口密钥已过期，请在平台接入里更换。页面不显示密钥。';
+  const days = Math.round((Date.parse(`${exp}T00:00:00+08:00`) - Date.parse(`${today}T00:00:00+08:00`)) / 86400000);
+  if (days <= 7) return `云蝠接口密钥将在 ${days} 天内到期，请提前更换。`;
   return '';
 }
 
-export async function loadSaasOptions(db, key, deps) {
+export async function loadSaasOptions(db, key, id, deps) {
+  if (id !== 'yunfu-saas-mcp') throw httpError(404, 'NOT_FOUND', '这项接入不能从云蝠读取线路');
   const cfg = integrationRow(db, key, 'yunfu-saas-mcp');
   if (!cfg.secrets.apiKey) throw httpError(400, 'NOT_CONFIGURED', '还没有接口密钥');
   try {
@@ -1121,6 +1143,10 @@ export async function syncSaasCalls(db, key, deps) {
           const id = persistCallOutcome(db, {
             phone,
             provider: 'yunfu-saas-mcp',
+            providerCallId: callKey,
+            providerTaskId: task.provider_task_id,
+            providerIntention: mapped.raw,
+            taskId: task.id,
             product: task.product,
             grade: mapped.grade,
             reason: mapped.reason,

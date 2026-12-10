@@ -44,17 +44,31 @@ function nowBeijingInput() {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
 
-function rememberImport(text) {
-  sessionStorage.setItem('huike-import-msg', JSON.stringify({ text, until: Date.now() + 3000 }));
+function rememberImport(text, kind = '') {
+  sessionStorage.setItem('huike-import-msg', JSON.stringify({ text, kind, until: Date.now() + 3000 }));
 }
 
 function savedImportMessage() {
   try {
     const item = JSON.parse(sessionStorage.getItem('huike-import-msg') || 'null');
-    if (!item || item.until <= Date.now()) return '';
-    return String(item.text || '');
+    if (!item || item.until <= Date.now()) return { text: '', kind: '' };
+    return { text: String(item.text || ''), kind: item.kind || '' };
   } catch {
-    return '';
+    return { text: '', kind: '' };
+  }
+}
+
+function rememberSettings(id, text, ok) {
+  sessionStorage.setItem('huike-settings-msg', JSON.stringify({ id, text, ok, until: Date.now() + 8000 }));
+}
+
+function savedSettings() {
+  try {
+    const item = JSON.parse(sessionStorage.getItem('huike-settings-msg') || 'null');
+    if (!item || item.until <= Date.now()) return null;
+    return item;
+  } catch {
+    return null;
   }
 }
 
@@ -213,11 +227,11 @@ async function contacts() {
         <div class="fi"><label>同意时间（北京时间）</label><input id="c-at" type="datetime-local"></div>
       </div>
       <div class="fi"><label>同意依据</label><input id="c-ev" placeholder="例如表单勾选同意电话联系"></div>
-      <div class="fi"><label>批量导入 CSV</label><input id="c-file" type="file" accept=".csv,text/csv"><p class="small muted">表头：姓名,公司,手机号,产品,同意来源,同意依据,同意时间。同意时间可写 2026-12-01 10:00 或 2026-12-01 10:00:00（北京时间），也可以写带 Z 或 +08:00 的 ISO。</p></div>
+      <div class="fi"><label>批量导入 CSV</label><input id="c-file" type="file" accept=".csv,text/csv"><p class="small muted">表头：姓名,公司,手机号,产品,同意来源,同意依据,同意时间。同意时间可写 2026-12-01 10:00 或 2026-12-01 10:00:00（北京时间），也可以写带 Z 或 +08:00 的 ISO。ISO 的小数保留到毫秒，更细的位数会截掉。</p></div>
       <button class="btn pr" id="c-add" type="button">写入名单</button>
       <button class="btn" id="c-csv" type="button">导入 CSV</button>
       <button class="btn" id="c-export" type="button">导出明文号码</button>
-      <p id="c-msg" class="small muted">${esc(savedImportMessage())}</p>
+      <p id="c-msg" class="import-msg${savedImportMessage().kind === 'bad' ? ' bad' : ''}">${esc(savedImportMessage().text)}</p>
     </div>
     <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
       ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(beijing(row.consentAt))}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
@@ -229,23 +243,23 @@ async function contacts() {
   const finishImport = (result) => {
     const lines = [`写入 ${result.accepted?.length || 0} 条，拒绝 ${result.rejected?.length || 0} 条`];
     for (const row of result.rejected || []) if (row.reason) lines.push(row.reason);
-    rememberImport(lines.join('\n'));
+    const bad = (result.rejected || []).some((row) => row.reason);
+    rememberImport(lines.join('\n'), bad ? 'bad' : '');
     contacts();
   };
   const failImport = (err) => {
     const text = err?.message || '请求失败';
-    rememberImport(text);
+    rememberImport(text, 'bad');
     const node = $('#c-msg');
     if (!node) return;
     node.textContent = text;
-    node.style.color = 'var(--err)';
-    node.style.whiteSpace = 'pre-line';
+    node.className = 'import-msg bad';
   };
   $('#c-add').onclick = async () => {
     const rawTime = $('#c-at').value;
-    if (!rawTime) { $('#c-msg').textContent = '同意时间不能为空'; return; }
+    if (!rawTime) { failImport({ message: '同意时间不能为空' }); return; }
     const grantedAt = rawTime.replace('T', ' ');
-    if (grantedAt > nowBeijingInput().replace('T', ' ')) { $('#c-msg').textContent = '同意时间不能晚于当前时间'; return; }
+    if (grantedAt > nowBeijingInput().replace('T', ' ')) { failImport({ message: '同意时间不能晚于当前时间' }); return; }
     const source = $('#c-src').value === '其他' ? $('#c-src-other').value.trim() : $('#c-src').value;
     try {
       const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source, evidence: $('#c-ev').value, grantedAt } }] } });
@@ -257,7 +271,7 @@ async function contacts() {
   };
   $('#c-csv').onclick = async () => {
     const file = $('#c-file').files && $('#c-file').files[0];
-    if (!file) { $('#c-msg').textContent = '请先选择 CSV 文件'; return; }
+    if (!file) { failImport({ message: '请先选择 CSV 文件' }); return; }
     try {
       const result = await api('/api/admin/contacts', { method: 'POST', body: { csv: await file.text() } });
       finishImport(result);
@@ -270,7 +284,7 @@ async function contacts() {
     const res = await fetch('/api/admin/contacts/export', { method: 'POST', credentials: 'same-origin', headers: { 'X-Huike-Request': '1' } });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      $('#c-msg').textContent = data.message || '导出失败';
+      failImport({ message: data.message || '导出失败' });
       return;
     }
     const blob = await res.blob();
@@ -543,12 +557,40 @@ async function market() {
 
 async function settings() {
   const data = await api('/api/admin/integrations');
+  const flash = savedSettings();
   page('平台接入', '密钥加密后存在数据库，页面只显示掩码。留空表示不修改已保存的密钥。测试连接不会拨号，也不会向大模型或短信通道发内容。', `
+    ${flash ? `<div id="settings-banner" class="alert ${flash.ok ? 'info' : 'bad'}">${esc(flash.text)}</div>` : '<div id="settings-banner" class="alert bad" hidden></div>'}
     <div class="alert info">这些卡片现在可以空着。线路、号码、识别、合成、模型和企微都等以后再填。本地演练默认开启，用来把产品流程跑通。</div>
     <div class="cfg-grid">${data.integrations.map((item) => card(item)).join('')}</div>`);
+  if (flash) {
+    const msg = document.querySelector(`#card-${flash.id} [data-msg]`);
+    if (msg) {
+      msg.className = flash.ok ? 'alert info' : 'alert bad';
+      msg.textContent = flash.text;
+    }
+  }
   document.querySelectorAll('[data-save]').forEach((btn) => { btn.onclick = () => saveCard(btn.dataset.save); });
   document.querySelectorAll('[data-test]').forEach((btn) => { btn.onclick = () => testCard(btn.dataset.test); });
   document.querySelectorAll('[data-load]').forEach((btn) => { btn.onclick = () => loadSaas(btn.dataset.load); });
+}
+
+function showCardMessage(id, text, ok) {
+  rememberSettings(id, text, ok);
+  const msg = document.querySelector(`#card-${id} [data-msg]`);
+  if (msg) {
+    msg.className = ok ? 'alert info' : 'alert bad';
+    msg.textContent = text;
+  }
+  let banner = document.getElementById('settings-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'settings-banner';
+    document.querySelector('#view .sheet')?.prepend(banner);
+  }
+  banner.hidden = false;
+  banner.className = ok ? 'alert info' : 'alert bad';
+  banner.textContent = text;
+  banner.scrollIntoView({ block: 'nearest' });
 }
 
 function card(item) {
@@ -576,8 +618,9 @@ async function saveCard(id) {
   root.querySelectorAll('[data-secret]').forEach((input) => { if (input.value.trim()) secrets[input.dataset.secret] = input.value.trim(); });
   try {
     await api(`/api/admin/integrations/${id}`, { method: 'PUT', body: { enabled: root.querySelector('[data-enabled]').checked, fields, secrets } });
+    rememberSettings(id, '已保存。密钥不会显示在页面上。', true);
     settings();
-  } catch (err) { showError(err); }
+  } catch (err) { showCardMessage(id, err.message || '保存失败', false); }
 }
 
 async function loadSaas(id) {
@@ -590,18 +633,17 @@ async function loadSaas(id) {
     if (line && data.lines[0] && !line.value) line.value = data.lines[0].id;
     if (script && data.scripts[0] && !script.value) script.value = data.scripts[0].id;
     if (dial && data.dialTimes[0] && !dial.value) dial.value = data.dialTimes[0].id;
-    const msg = root.querySelector('[data-msg]');
-    if (msg) msg.textContent = `线路 ${data.lines.length} 条，话术 ${data.scripts.length} 个。只读，没有拨号。`;
-  } catch (err) { showError(err); }
+    showCardMessage(id, `线路 ${data.lines.length} 条，话术 ${data.scripts.length} 个。只读，没有拨号。`, true);
+  } catch (err) { showCardMessage(id, err.message || '读取失败', false); }
 }
 
 async function testCard(id) {
   try {
     const result = await api(`/api/admin/integrations/${id}/test`, { method: 'POST' });
-    const msg = document.querySelector(`#card-${id} [data-msg]`);
-    if (msg) msg.textContent = `${result.status}：${result.message}`;
+    const ok = result.status === '连接正常';
+    rememberSettings(id, `${result.status}：${result.message}`, ok);
     settings();
-  } catch (err) { showError(err); }
+  } catch (err) { showCardMessage(id, err.message || '连接失败', false); }
 }
 
 api('/api/admin/me').then(boot).catch(() => showLogin());

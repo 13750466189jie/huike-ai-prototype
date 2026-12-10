@@ -14,6 +14,9 @@ test('同意时间按北京时间理解，空的和未来的都拒绝', () => {
   assert.equal(parseConsentTime('2026-12-01 10:00'), '2026-12-01T02:00:00.000Z');
   assert.equal(parseConsentTime('2026-12-01 10:00:00'), '2026-12-01T02:00:00.000Z');
   assert.equal(parseConsentTime('2026-12-01T02:00:00.000Z'), '2026-12-01T02:00:00.000Z');
+  assert.equal(parseConsentTime('2026-12-01T02:00:00.123Z'), '2026-12-01T02:00:00.123Z');
+  assert.equal(parseConsentTime('2026-12-01T10:00:00.123+08:00'), '2026-12-01T02:00:00.123Z');
+  assert.equal(parseConsentTime('2026-12-01T02:00:00.123456Z'), '2026-12-01T02:00:00.123Z');
   assert.equal(formatBeijing('2026-12-01T02:00:00.000Z'), '2026-12-01 10:00');
   assert.equal(formatBeijing('2026-12-01T02:00:00.000Z').includes('T'), false);
   assert.equal(parseConsentTime('2026-12-01T10:00:00+08:00'), '2026-12-01T02:00:00.000Z');
@@ -117,4 +120,19 @@ test('CSV 导入报出行号，导出的文件能再导入', () => {
   const names = other.prepare('SELECT name, company FROM contacts ORDER BY created_at').all();
   assert.equal(names.some((row) => row.name.startsWith('=HYPERLINK')), true);
   assert.equal(names.some((row) => row.company === '+公司'), true);
+  importContacts(tricky, [{
+    name: "'=引号+等号",
+    company: '\r回车开头',
+    phone: '13800138117',
+    product: '票务系统',
+    consent: { ...consent, grantedAt: '2026-12-01 10:18:00' }
+  }], key);
+  const quoted = exportContactsCsv(tricky, key);
+  const fresh = openDatabase(join(mkdtempSync(join(tmpdir(), 'huike-')), 't.sqlite'));
+  ensureSeeds(fresh);
+  const round = importContacts(fresh, parseContactCsv(quoted), key);
+  assert.equal(round.rejected.length, 0, JSON.stringify(round.rejected));
+  const kept = fresh.prepare('SELECT name, company FROM contacts ORDER BY created_at').all();
+  assert.equal(kept.some((row) => row.name === "'=引号+等号"), true);
+  assert.equal(kept.some((row) => row.company === '\r回车开头'), true);
 });

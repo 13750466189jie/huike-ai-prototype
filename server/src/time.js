@@ -25,7 +25,7 @@ function pad(value) {
   return String(value).padStart(2, '0');
 }
 
-/** 只接受「YYYY-MM-DD HH:mm」或「YYYY-MM-DD HH:mm:ss」（北京时间），以及带 Z 或 +08:00 的 ISO。非法日期不会被进位改写。 */
+/** 只接受「YYYY-MM-DD HH:mm」或「YYYY-MM-DD HH:mm:ss」（北京时间），以及带 Z 或 +08:00 的 ISO。非法日期不会被进位改写。ISO 的小数保留到毫秒，超过三位的部分截掉。 */
 export function parseConsentTime(input, now = Date.now()) {
   const text = String(input ?? '').trim();
   if (!text) throw httpError('同意时间不能为空');
@@ -40,9 +40,10 @@ export function parseConsentTime(input, now = Date.now()) {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const second = match[6] == null || match[6] === '' ? null : Number(match[6]);
+  const millis = match[7] ? Number(String(match[7]).slice(0, 3).padEnd(3, '0')) : 0;
   if (!fieldsOk(year, month, day, hour, minute, second || 0)) throw httpError('同意时间不正确');
   const offsetHours = zulu ? 0 : 8;
-  const ms = Date.UTC(year, month - 1, day, hour - offsetHours, minute, second || 0);
+  const ms = Date.UTC(year, month - 1, day, hour - offsetHours, minute, second || 0) + millis;
   const stamp = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
   const expected = second == null ? stamp : `${stamp}:${pad(second)}`;
   const back = zulu ? formatUtc(ms, second != null) : formatBeijing(new Date(ms).toISOString(), second != null);

@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, ensureSeeds } from '../src/db.js';
 import { deriveKey } from '../src/secrets.js';
-import { dashboard, importContacts, createTask, saveIntegration, startTask, syncSaasCalls, testIntegration } from '../src/adminService.js';
+import { createApp } from '../src/app.js';
+import { ensureAdmin } from '../src/db.js';
+import { dashboard, importContacts, createTask, persistCallOutcome, saveIntegration, startTask, syncSaasCalls, testIntegration } from '../src/adminService.js';
 import { launchSaasOutbound, mapIntention } from '../src/providers/yunfuSaasMcp.js';
 
 const SECRET = 'yunfu-secret-should-never-leak';
@@ -166,6 +168,7 @@ test('话单轮询按 provider_call_id 去重，用户在忙不进拒呼', async
     data: {
       list: [
         { record_id: 'rec-1', callee: '13800138001', intention_tag: 'D级（用户在忙）' },
+        { record_id: 'rec-3', callee: '13800138001', intention_tag: 'A' },
         { record_id: 'rec-2', callee: '13800138002', intention_tag: '客户拒绝' },
         { record_id: 'rec-1', callee: '13800138001', intention_tag: 'D级（用户在忙）' }
       ]
@@ -174,14 +177,16 @@ test('话单轮询按 provider_call_id 去重，用户在忙不进拒呼', async
   const mock = mcpFetch({ task_records_list: () => records });
   const first = await syncSaasCalls(db, key, { fetch: mock.fetchImpl, force: true });
   const second = await syncSaasCalls(db, key, { fetch: mock.fetchImpl, force: true });
-  assert.equal(first.added, 2);
+  assert.equal(first.added, 3);
   assert.equal(second.added, 0);
   const stored = db.prepare(`SELECT provider_call_id, grade FROM calls WHERE provider = 'yunfu-saas-mcp' ORDER BY provider_call_id`).all()
     .map((row) => ({ provider_call_id: row.provider_call_id, grade: row.grade }));
   assert.deepEqual(stored, [
     { provider_call_id: 'rec-1', grade: 'C' },
-    { provider_call_id: 'rec-2', grade: 'D' }
+    { provider_call_id: 'rec-2', grade: 'D' },
+    { provider_call_id: 'rec-3', grade: 'A' }
   ]);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM calls WHERE provider = 'yunfu-saas-mcp'`).get().n, 3);
   const blocked = db.prepare('SELECT COUNT(*) AS n FROM suppressions').get().n;
   assert.equal(blocked, 1);
   assert.equal(mock.calls.every((item) => item.tool === 'task_records_list'), true);
@@ -210,6 +215,66 @@ test('旧库升级补列后原通话还在', () => {
   assert.ok(taskCols.includes('provider_task_id'));
   assert.equal(db.prepare(`SELECT phone FROM calls WHERE id = 'keep-me'`).get().phone, 'sealed-phone');
   assert.equal(db.prepare(`SELECT name FROM tasks WHERE id = 'task-old'`).get().name, '旧任务');
+});
+
+test('同一号码的两通云蝠话单按 provider_call_id 各留一条，不会按号码覆盖', () => {
+  const db = bootDb();
+  const first = persistCallOutcome(db, { phone: '13800138007', provider: 'yunfu-saas-mcp', providerCallId: 'c1', grade: 'A', product: '票务系统' }, key);
+  const second = persistCallOutcome(db, { phone: '13800138007', provider: 'yunfu-saas-mcp', providerCallId: 'c2', grade: 'B', product: '票务系统' }, key);
+  assert.notEqual(first, second);
+  const again = persistCallOutcome(db, { phone: '13800138007', provider: 'yunfu-saas-mcp', providerCallId: 'c1', grade: 'C', product: '票务系统' }, key);
+  assert.equal(again, first);
+  const rows = db.prepare(`SELECT provider_call_id, grade FROM calls ORDER BY provider_call_id`).all()
+    .map((row) => ({ provider_call_id: row.provider_call_id, grade: row.grade }));
+  assert.deepEqual(rows, [
+    { provider_call_id: 'c1', grade: 'C' },
+    { provider_call_id: 'c2', grade: 'B' }
+  ]);
+});
+
+test('密钥到期日当天显示今天到期', () => {
+  const db = bootDb();
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  saveIntegration(db, key, 'yunfu-saas-mcp', {
+    enabled: false,
+    fields: { mcpUrl: 'https://ai.telrobot.top/cli/mcp', keyExpiresAt: today },
+    secrets: { apiKey: SECRET }
+  });
+  const board = dashboard(db, { role: 'admin' });
+  assert.match(board.keyWarning, /今天到期/);
+  assert.equal(/已过期/.test(board.keyWarning), false);
+  assert.equal(JSON.stringify(board).includes(SECRET), false);
+});
+
+test('options 路径里的接入 id 必须是云蝠 SaaS', async () => {
+  const db = bootDb();
+  ensureAdmin(db, 'admin', 'test-pass-123');
+  let called = 0;
+  const fetchImpl = async () => { called += 1; throw new Error('不应请求'); };
+  const app = createApp({
+    outboundLive: false,
+    apiToken: '',
+    fetchImpl,
+    admin: { db, key, fetchImpl, outboundLive: false },
+    yunfu: { baseUrl: '', apiKey: '', channelId: '' },
+    yunfuTask: { baseUrl: '', authorization: '', userId: '', taskId: '', webhookToken: '' },
+    freeswitch: { host: '', port: '8021', password: '', gateway: '', callerId: '', socketTarget: '', audioForkUrl: '' }
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${app.server.address().port}`;
+    const login = await fetch(`${base}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Huike-Request': '1' }, body: JSON.stringify({ username: 'admin', password: 'test-pass-123' }) });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', 'X-Huike-Request': '1', Cookie: cookie };
+    const bad = await fetch(`${base}/api/admin/integrations/drill/options`, { method: 'POST', headers });
+    const missing = await fetch(`${base}/api/admin/integrations/not-a-provider/options`, { method: 'POST', headers });
+    assert.equal(bad.status, 404);
+    assert.equal(missing.status, 404);
+    assert.equal(called, 0);
+    assert.equal(JSON.stringify(await bad.json()).includes(SECRET), false);
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
 });
 
 test('密钥到期前 7 天在看板上提醒，提醒文字不含密钥', () => {
