@@ -1,0 +1,216 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import * as svc from './adminService.js';
+
+const files = {
+  '/admin/': fileUrl('../public/index.html'),
+  '/admin/index.html': fileUrl('../public/index.html'),
+  '/admin/admin.js': fileUrl('../public/admin.js'),
+  '/admin/extra.css': fileUrl('../public/extra.css'),
+  '/admin/app.css': firstExisting(['../../app.css', '../public/app.css'])
+};
+
+function fileUrl(rel) {
+  return fileURLToPath(new URL(rel, import.meta.url));
+}
+
+function firstExisting(list) {
+  for (const rel of list) {
+    try {
+      const path = fileUrl(rel);
+      readFileSync(path);
+      return path;
+    } catch { /* try next */ }
+  }
+  return fileUrl('../public/extra.css');
+}
+
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+
+function sendJson(res, status, body, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(Object.assign(new Error('请求体不是 JSON'), { status: 400, code: 'BAD_JSON' })); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function cookieToken(req) {
+  const raw = req.headers.cookie || '';
+  const hit = raw.split(';').map((part) => part.trim()).find((part) => part.startsWith('huike_session='));
+  return hit ? decodeURIComponent(hit.slice('huike_session='.length)) : '';
+}
+
+function sessionCookie(token) {
+  return `huike_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`;
+}
+
+export async function handleAdmin(req, res, ctx) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/') {
+    res.writeHead(302, { Location: '/admin/' });
+    res.end();
+    return true;
+  }
+  if (url.pathname === '/admin') {
+    res.writeHead(302, { Location: '/admin/' });
+    res.end();
+    return true;
+  }
+  if (files[url.pathname]) {
+    const path = files[url.pathname];
+    const ext = path.slice(path.lastIndexOf('.'));
+    res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain', 'Cache-Control': 'no-store' });
+    res.end(readFileSync(path));
+    return true;
+  }
+  if (!url.pathname.startsWith('/api/admin')) return false;
+  try {
+    if (req.method === 'POST' && url.pathname === '/api/admin/login') {
+      const body = await readJson(req);
+      const session = svc.login(ctx.db, String(body.username || ''), String(body.password || ''));
+      sendJson(res, 200, { username: session.username, live: ctx.outboundLive === true }, { 'Set-Cookie': sessionCookie(session.token) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
+      svc.logout(ctx.db, cookieToken(req));
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'huike_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+      return true;
+    }
+    const admin = svc.sessionAdmin(ctx.db, cookieToken(req));
+    if (!admin) {
+      sendJson(res, 401, { error: 'LOGIN_REQUIRED', message: '请先登录' });
+      return true;
+    }
+    const deps = { fetch: ctx.fetchImpl, outboundLive: ctx.outboundLive === true };
+    if (req.method === 'GET' && url.pathname === '/api/admin/me') {
+      sendJson(res, 200, { username: admin.username, live: deps.outboundLive });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/integrations') {
+      sendJson(res, 200, { integrations: svc.listIntegrations(ctx.db, ctx.key) });
+      return true;
+    }
+    const save = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)$/);
+    if (req.method === 'PUT' && save) {
+      const body = await readJson(req);
+      sendJson(res, 200, { integration: svc.saveIntegration(ctx.db, ctx.key, decodeURIComponent(save[1]), body) });
+      return true;
+    }
+    const test = url.pathname.match(/^\/api\/admin\/integrations\/([^/]+)\/test$/);
+    if (req.method === 'POST' && test) {
+      sendJson(res, 200, await svc.testIntegration(ctx.db, ctx.key, decodeURIComponent(test[1]), deps));
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/dashboard') {
+      sendJson(res, 200, svc.dashboard(ctx.db));
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/contacts') {
+      sendJson(res, 200, { contacts: svc.listContacts(ctx.db) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/contacts') {
+      const body = await readJson(req);
+      const result = svc.importContacts(ctx.db, body.rows || []);
+      sendJson(res, result.accepted.length ? 201 : 400, result);
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/scripts') {
+      sendJson(res, 200, { scripts: svc.listScripts(ctx.db) });
+      return true;
+    }
+    const script = url.pathname.match(/^\/api\/admin\/scripts\/([^/]+)$/);
+    if (req.method === 'PUT' && script) {
+      const body = await readJson(req);
+      sendJson(res, 200, { script: svc.saveScript(ctx.db, decodeURIComponent(script[1]), body) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/tasks') {
+      sendJson(res, 200, { tasks: svc.listTasks(ctx.db) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/tasks') {
+      const body = await readJson(req);
+      sendJson(res, 201, { task: svc.createTask(ctx.db, body) });
+      return true;
+    }
+    const start = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/start$/);
+    if (req.method === 'POST' && start) {
+      sendJson(res, 200, { task: await svc.startTask(ctx.db, ctx.key, decodeURIComponent(start[1]), deps) });
+      return true;
+    }
+    const pause = url.pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/pause$/);
+    if (req.method === 'POST' && pause) {
+      sendJson(res, 200, { task: svc.pauseTask(ctx.db, decodeURIComponent(pause[1])) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/calls') {
+      sendJson(res, 200, { calls: svc.listCalls(ctx.db) });
+      return true;
+    }
+    const call = url.pathname.match(/^\/api\/admin\/calls\/([^/]+)$/);
+    if (req.method === 'GET' && call) {
+      sendJson(res, 200, { call: svc.getCall(ctx.db, decodeURIComponent(call[1])) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/leads') {
+      sendJson(res, 200, { leads: svc.listLeads(ctx.db) });
+      return true;
+    }
+    const stage = url.pathname.match(/^\/api\/admin\/leads\/([^/]+)\/stage$/);
+    if (req.method === 'POST' && stage) {
+      const body = await readJson(req);
+      sendJson(res, 200, { lead: svc.setLeadStage(ctx.db, decodeURIComponent(stage[1]), body.stage) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/wecom') {
+      sendJson(res, 200, { queue: svc.listWecom(ctx.db) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/wecom/process') {
+      sendJson(res, 200, await svc.processWecom(ctx.db, ctx.key, deps));
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/threads') {
+      sendJson(res, 200, { threads: svc.listThreads(ctx.db) });
+      return true;
+    }
+    const thread = url.pathname.match(/^\/api\/admin\/threads\/([^/]+)$/);
+    if (req.method === 'GET' && thread) {
+      sendJson(res, 200, { thread: svc.getThread(ctx.db, decodeURIComponent(thread[1])) });
+      return true;
+    }
+    if (req.method === 'POST' && thread) {
+      const body = await readJson(req);
+      sendJson(res, 200, { thread: svc.postThreadMessage(ctx.db, ctx.key, decodeURIComponent(thread[1]), body.text) });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/market') {
+      sendJson(res, 200, { skus: svc.listSkus(ctx.db), agents: svc.listAgents(ctx.db) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/skus') {
+      sendJson(res, 201, { sku: svc.saveSku(ctx.db, await readJson(req)) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/agents') {
+      sendJson(res, 201, { agent: svc.saveAgent(ctx.db, await readJson(req)) });
+      return true;
+    }
+    sendJson(res, 404, { error: 'NOT_FOUND' });
+  } catch (err) {
+    sendJson(res, err.status || 500, { error: err.code || 'ERROR', message: err.message });
+  }
+  return true;
+}

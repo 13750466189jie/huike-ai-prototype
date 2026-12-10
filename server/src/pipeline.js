@@ -4,8 +4,8 @@ import { createDialogue, outcomeFromTurn } from './dialogue.js';
  * 媒体线路上的一轮对话：客户音频 -> ASR -> 脚本 -> TTS -> 播放。
  * provider 只负责收发音频，不负责打分。
  */
-export async function runMediaConversation({ product, session, asr, tts }) {
-  const dialogue = createDialogue(product);
+export async function runMediaConversation({ product, session, asr, tts, script }) {
+  const dialogue = createDialogue(product, script);
   const transcript = [];
   const trace = [];
 

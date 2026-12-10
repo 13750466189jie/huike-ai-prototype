@@ -1,0 +1,180 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { hashPassword } from './secrets.js';
+import { INTEGRATIONS } from './integrations.js';
+import { scriptSeed } from './dialogue.js';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS admins (
+  id TEXT PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS integrations (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  fields_json TEXT NOT NULL DEFAULT '{}',
+  secrets_blob TEXT NOT NULL DEFAULT '',
+  last_test_status TEXT,
+  last_test_message TEXT,
+  last_test_at TEXT
+);
+CREATE TABLE IF NOT EXISTS contacts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  company TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL,
+  product TEXT NOT NULL,
+  consent_source TEXT NOT NULL,
+  consent_evidence TEXT NOT NULL,
+  consent_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scripts (
+  product TEXT PRIMARY KEY,
+  opening TEXT NOT NULL,
+  discover TEXT NOT NULL,
+  pitch TEXT NOT NULL,
+  price TEXT NOT NULL,
+  wechat_ask TEXT NOT NULL,
+  wechat_yes TEXT NOT NULL,
+  reject_line TEXT NOT NULL,
+  busy TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  product TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  concurrency INTEGER NOT NULL,
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  status TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_items (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  contact_id TEXT NOT NULL,
+  status TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS calls (
+  id TEXT PRIMARY KEY,
+  task_id TEXT,
+  contact_id TEXT,
+  name TEXT NOT NULL DEFAULT '',
+  company TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL,
+  product TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL,
+  grade TEXT,
+  grade_reason TEXT NOT NULL DEFAULT '',
+  transcript_json TEXT NOT NULL DEFAULT '[]',
+  recommend_wecom INTEGER NOT NULL DEFAULT 0,
+  real_call INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leads (
+  id TEXT PRIMARY KEY,
+  call_id TEXT,
+  contact_id TEXT,
+  name TEXT NOT NULL,
+  company TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL,
+  product TEXT NOT NULL,
+  grade TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  price_yuan INTEGER,
+  sku_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wecom_queue (
+  id TEXT PRIMARY KEY,
+  lead_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY,
+  lead_id TEXT,
+  name TEXT NOT NULL,
+  product TEXT NOT NULL,
+  grade TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS skus (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  grade TEXT NOT NULL,
+  price_yuan INTEGER NOT NULL,
+  rule TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  rate_percent INTEGER NOT NULL,
+  status TEXT NOT NULL
+);
+`;
+
+export function openDatabase(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(SCHEMA);
+  return db;
+}
+
+export function ensureAdmin(db, username, password) {
+  const existing = db.prepare('SELECT id FROM admins WHERE username = ?').get(username);
+  if (existing) return existing.id;
+  const id = cryptoId();
+  db.prepare('INSERT INTO admins (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)').run(id, username, hashPassword(password), new Date().toISOString());
+  return id;
+}
+
+export function ensureSeeds(db) {
+  const insert = db.prepare('INSERT OR IGNORE INTO integrations (id, enabled, fields_json, secrets_blob) VALUES (?, ?, ?, ?)');
+  for (const item of INTEGRATIONS) {
+    const enabled = item.id === 'drill' ? 1 : 0;
+    const fields = item.id === 'drill' ? JSON.stringify({ defaultTurns: '是的，我是负责人|多少钱|可以，加微信' }) : '{}';
+    insert.run(item.id, enabled, fields, '');
+  }
+  const scriptInsert = db.prepare(`INSERT OR IGNORE INTO scripts
+    (product, opening, discover, pitch, price, wechat_ask, wechat_yes, reject_line, busy, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const row of scriptSeed()) {
+    scriptInsert.run(row.product, row.opening, row.discover, row.pitch, row.price, row.wechatAsk, row.wechatYes, row.reject, row.busy, new Date().toISOString());
+  }
+  const skuCount = db.prepare('SELECT COUNT(*) AS n FROM skus').get().n;
+  if (!skuCount) {
+    const sku = db.prepare('INSERT INTO skus (id, name, grade, price_yuan, rule) VALUES (?, ?, ?, ?, ?)');
+    sku.run(cryptoId(), '票务系统 A 级线索', 'A', 120, '同意加微且问过价格或表达需求');
+    sku.run(cryptoId(), '通用 B 级线索', 'B', 40, '同意加微，需求尚未说清');
+  }
+  const agentCount = db.prepare('SELECT COUNT(*) AS n FROM agents').get().n;
+  if (!agentCount) {
+    db.prepare('INSERT INTO agents (id, name, rate_percent, status) VALUES (?, ?, ?, ?)').run(cryptoId(), '直营', 0, '启用');
+  }
+}
+
+function cryptoId() {
+  return globalThis.crypto.randomUUID();
+}

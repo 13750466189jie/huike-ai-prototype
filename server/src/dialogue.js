@@ -55,7 +55,24 @@ function finish(grade, reason, say, hits) {
   return { done: true, grade, reason, say, hits };
 }
 
-export function createDialogue(product) {
+export function scriptSeed() {
+  return PRODUCTS.map((product) => {
+    const row = SCRIPTS[product];
+    return {
+      product,
+      opening: row.open,
+      discover: row.discover,
+      pitch: row.pitch,
+      price: COMMON.price,
+      wechatAsk: COMMON.wechatAsk,
+      wechatYes: COMMON.wechatYes,
+      reject: COMMON.reject,
+      busy: COMMON.busy
+    };
+  });
+}
+
+export function createDialogue(product, override) {
   if (!SCRIPTS[product]) {
     const err = new Error('产品必须是：' + PRODUCTS.join('、'));
     err.status = 400;
@@ -63,6 +80,11 @@ export function createDialogue(product) {
     throw err;
   }
   const script = { ...COMMON, ...SCRIPTS[product] };
+  if (override) {
+    for (const [key, value] of Object.entries(override)) {
+      if (typeof value === 'string' && value.trim()) script[key] = value.trim();
+    }
+  }
   const signals = { need: false, price: false, wechat: false, reject: false, stop: false, identity: false };
   let state = 'greet';
   let clarify = 0;

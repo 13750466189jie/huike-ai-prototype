@@ -7,6 +7,7 @@ import { runMediaConversation, createMockSession, createScriptAsr, createMockTts
 import { dialYunfu, readYunfuDetail, customerTextsFromVoiceDetail } from './providers/yunfuVoice.js';
 import { importTaskNumber } from './providers/yunfuTask.js';
 import { originateCall, buildAudioForkCommand } from './providers/freeswitch.js';
+import { handleAdmin } from './adminHttp.js';
 
 function httpError(status, code, message) {
   const err = new Error(message);
@@ -301,6 +302,10 @@ export function createApp(env) {
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
+      if (env.admin) {
+        const handled = await handleAdmin(req, res, env.admin);
+        if (handled) return;
+      }
       const token = req.headers.authorization || '';
       const open = url.pathname === '/api/health' || url.pathname === '/api/webhooks/yunfu-task';
       if (env.apiToken && !open && token !== `Bearer ${env.apiToken}`) {
@@ -352,6 +357,10 @@ export function loadEnv(source = process.env) {
     port: Number(source.PORT || 8787),
     apiToken: source.API_TOKEN || '',
     fetchImpl: globalThis.fetch,
+    databasePath: source.DATABASE_PATH || '',
+    adminUser: source.ADMIN_USER || 'admin',
+    adminPassword: source.ADMIN_PASSWORD || '',
+    encryptionKey: source.CONFIG_ENCRYPTION_KEY || '',
     yunfu: {
       baseUrl: source.YUNFU_BASE_URL || '',
       apiKey: source.YUNFU_API_KEY || '',

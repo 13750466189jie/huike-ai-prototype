@@ -1,0 +1,292 @@
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (s) => document.querySelector(s);
+const NAV = [
+  ['获客', 'dashboard', '数据看板'],
+  ['获客', 'contacts', '名单导入'],
+  ['获客', 'tasks', '外呼任务'],
+  ['获客', 'scripts', 'AI话术'],
+  ['获客', 'calls', '通话记录'],
+  ['转化', 'leads', '线索池'],
+  ['转化', 'wecom', '自动加微信'],
+  ['转化', 'inbox', '微信AI接待'],
+  ['变现', 'market', '线索售卖'],
+  ['系统', 'settings', '平台接入']
+];
+
+async function api(path, options = {}) {
+  const res = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options, body: options.body ? JSON.stringify(options.body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.endsWith('/login')) {
+    showLogin();
+    throw new Error(data.message || '请先登录');
+  }
+  if (!res.ok) throw new Error(data.message || data.error || '请求失败');
+  return data;
+}
+
+function showLogin() {
+  $('#shell').hidden = true;
+  $('#login').innerHTML = `<div class="login-screen"><form class="login-card" id="login-form">
+    <div class="brand" style="padding:0;color:#111"><div class="logo">趣</div><div><b>趣获客 AI</b><small style="color:#6b7280">广东趣买票科技 · 管理后台</small></div></div>
+    <h1>登录</h1>
+    <p class="muted">平台密钥在登录后的「平台接入」里填写。这里不保存浏览器里的明文密码。</p>
+    <div class="fi"><label>账号</label><input id="user" autocomplete="username" value="admin"></div>
+    <div class="fi"><label>密码</label><input id="pass" type="password" autocomplete="current-password"></div>
+    <p id="login-err" class="small" style="color:var(--err);min-height:1.2em"></p>
+    <button class="btn pr" type="submit">进入后台</button>
+  </form></div>`;
+  $('#login-form').onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api('/api/admin/login', { method: 'POST', body: { username: $('#user').value, password: $('#pass').value } });
+      $('#login').innerHTML = '';
+      await boot();
+    } catch (err) {
+      $('#login-err').textContent = err.message;
+    }
+  };
+}
+
+async function boot() {
+  const me = await api('/api/admin/me');
+  $('#shell').hidden = false;
+  $('#who').textContent = me.username;
+  $('#avatar').textContent = (me.username || '管').slice(0, 1);
+  $('#live-label').textContent = me.live ? '真实拨号已打开' : '真实拨号关闭，不会打出电话';
+  $('#logout').onclick = async () => { await api('/api/admin/logout', { method: 'POST' }); showLogin(); };
+  window.addEventListener('hashchange', render);
+  if (!location.hash) location.hash = '#/dashboard';
+  render();
+}
+
+function render() {
+  const id = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
+  let group = '';
+  $('#nav').innerHTML = NAV.map(([g, key, name]) => {
+    const head = g === group ? '' : `<div class="ng">${g}</div>`;
+    group = g;
+    return `${head}<a href="#/${key}" class="${key === id ? 'on' : ''}">${name}</a>`;
+  }).join('');
+  const current = NAV.find((item) => item[1] === id);
+  $('#crumb').innerHTML = `趣获客 AI / <b>${current ? current[2] : ''}</b>`;
+  const pages = { dashboard, contacts, tasks, scripts, calls, leads, wecom, inbox, market, settings };
+  (pages[id] || dashboard)().catch((err) => { $('#view').innerHTML = `<div class="alert">${esc(err.message)}</div>`; });
+}
+
+function page(title, desc, body) {
+  $('#view').innerHTML = `<div class="ph"><div><h1>${title}</h1><p>${desc}</p></div></div>${body}`;
+}
+
+async function dashboard() {
+  const data = await api('/api/admin/dashboard');
+  const rows = [['名单', data.contacts], ['通话', data.calls], ['接通完成', data.connected], ['A级', data.gradeA], ['B级', data.gradeB], ['线索', data.leads], ['加微待发', data.wecomWaiting]];
+  const max = Math.max(...rows.map((row) => row[1]), 1);
+  page('数据看板', '数字来自本机数据库。真实拨号关闭时，这里的通话是演练线路生成的，没有打到手机。', `
+    <div class="alert info">真实外呼次数：${data.realCalls}。演练和未配置线路都不会产生话费。</div>
+    <div class="grid g4">
+      <div class="kpi ns"><div class="l">A/B 线索</div><div class="v">${data.gradeA + data.gradeB}</div><div class="d">A ${data.gradeA} · B ${data.gradeB}</div></div>
+      <div class="kpi"><div class="l">名单</div><div class="v">${data.contacts}</div></div>
+      <div class="kpi"><div class="l">通话记录</div><div class="v">${data.calls}</div></div>
+      <div class="kpi"><div class="l">加微队列</div><div class="v">${data.wecomWaiting}</div><div class="d">已提交 ${data.wecomSent}</div></div>
+    </div>
+    <div class="card mt"><h3>漏斗</h3><div class="funnel">${rows.map(([name, n]) => `<div class="row"><div class="nm">${name}</div><div style="flex:1"><div class="bar" style="width:${Math.max(n / max * 100, 8)}%">${n}</div></div></div>`).join('')}</div></div>`);
+}
+
+async function contacts() {
+  const data = await api('/api/admin/contacts');
+  page('名单导入', '没有同意来源、依据和同意时间的号码不会入库。', `
+    <div class="card"><h3>导入</h3>
+      <div class="grid g2">
+        <div class="fi"><label>姓名</label><input id="c-name" value="王总"></div>
+        <div class="fi"><label>公司</label><input id="c-co" value="清远山水乐园"></div>
+        <div class="fi"><label>手机号</label><input id="c-phone" placeholder="11位大陆手机号"></div>
+        <div class="fi"><label>产品</label><select id="c-prod"><option>票务系统</option><option>电商商城</option><option>多业态系统</option><option>软件定制开发</option></select></div>
+        <div class="fi"><label>同意来源</label><input id="c-src" value="表单留资"></div>
+        <div class="fi"><label>同意时间</label><input id="c-at" value="2026-12-01T02:00:00.000Z"></div>
+      </div>
+      <div class="fi"><label>同意依据</label><input id="c-ev" value="表单勾选同意电话联系"></div>
+      <button class="btn pr" id="c-add" type="button">写入名单</button>
+      <p id="c-msg" class="small muted"></p>
+    </div>
+    <div class="card"><table><tr><th>客户</th><th>手机</th><th>产品</th><th>同意来源</th><th>同意时间</th></tr>
+      ${data.contacts.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.consentSource)}</td><td class="small">${esc(row.consentAt)}</td></tr>`).join('') || '<tr><td colspan="5">还没有名单</td></tr>'}
+    </table></div>`);
+  $('#c-add').onclick = async () => {
+    const result = await api('/api/admin/contacts', { method: 'POST', body: { rows: [{ name: $('#c-name').value, company: $('#c-co').value, phone: $('#c-phone').value, product: $('#c-prod').value, consent: { granted: true, source: $('#c-src').value, evidence: $('#c-ev').value, grantedAt: $('#c-at').value } }] } });
+    $('#c-msg').textContent = `写入 ${result.accepted.length} 条，拒绝 ${result.rejected.length} 条`;
+    if (result.rejected.length) $('#c-msg').textContent += `：${result.rejected[0].reason}`;
+    setTimeout(contacts, 400);
+  };
+}
+
+async function tasks() {
+  const [list, people] = await Promise.all([api('/api/admin/tasks'), api('/api/admin/contacts')]);
+  page('外呼任务', '演练线路在服务器上跑话术并打分。其他线路在真实拨号关闭时只挂起，不发请求。', `
+    <div class="card"><div class="grid g4">
+      <div class="fi"><label>任务名</label><input id="t-name" value="票务邀约演练"></div>
+      <div class="fi"><label>产品</label><select id="t-prod"><option>票务系统</option><option>电商商城</option><option>多业态系统</option><option>软件定制开发</option></select></div>
+      <div class="fi"><label>线路</label><select id="t-line"><option value="drill">本地演练</option><option value="yunfu">云蝠新平台</option><option value="yunfu-task">云蝠旧版任务</option><option value="freeswitch">FreeSWITCH</option><option value="aliyun">阿里云智能外呼</option></select></div>
+      <div class="fi"><label>并发</label><input id="t-con" value="2"></div>
+      <div class="fi"><label>开始</label><input id="t-a" value="00:00"></div>
+      <div class="fi"><label>结束</label><input id="t-b" value="23:59"></div>
+    </div><button class="btn pr" id="t-add" type="button">创建任务</button> <span class="small muted">当前名单 ${people.contacts.length} 条。时段按北京时间。</span></div>
+    <div class="card"><table><tr><th>任务</th><th>产品</th><th>线路</th><th>并发</th><th>时段</th><th>状态</th><th></th></tr>
+      ${list.tasks.map((task) => `<tr><td><b>${esc(task.name)}</b><div class="small muted">${esc(task.note)}</div></td><td>${esc(task.product)}</td><td>${esc(task.provider)}</td><td>${task.concurrency}</td><td>${esc(task.windowStart)}-${esc(task.windowEnd)}</td><td>${esc(task.status)}</td><td><button class="btn sm pr" data-start="${task.id}" type="button">启动</button> <button class="btn sm" data-pause="${task.id}" type="button">暂停</button></td></tr>`).join('') || '<tr><td colspan="7">还没有任务</td></tr>'}
+    </table></div>`);
+  $('#t-add').onclick = async () => {
+    await api('/api/admin/tasks', { method: 'POST', body: { name: $('#t-name').value, product: $('#t-prod').value, provider: $('#t-line').value, concurrency: Number($('#t-con').value), windowStart: $('#t-a').value, windowEnd: $('#t-b').value } });
+    tasks();
+  };
+  document.querySelectorAll('[data-start]').forEach((btn) => { btn.onclick = async () => { await api(`/api/admin/tasks/${btn.dataset.start}/start`, { method: 'POST' }); tasks(); }; });
+  document.querySelectorAll('[data-pause]').forEach((btn) => { btn.onclick = async () => { await api(`/api/admin/tasks/${btn.dataset.pause}/pause`, { method: 'POST' }); tasks(); }; });
+}
+
+async function scripts() {
+  const data = await api('/api/admin/scripts');
+  const row = data.scripts[0];
+  page('AI话术', '四条产品线各自保存。演练和外呼都读这里的开场、探需求和加微话术。', `
+    <div class="tabs" id="script-tabs">${data.scripts.map((item) => `<button type="button" data-prod="${esc(item.product)}" class="${item.product === row.product ? 'on' : ''}">${esc(item.product)}</button>`).join('')}</div>
+    <div class="card" id="script-form"></div>`);
+  const draw = (product) => {
+    const item = data.scripts.find((row) => row.product === product);
+    const labels = { opening: '开场白', discover: '需求探询', pitch: '产品说明', price: '报价口径', wechatAsk: '加微询问', wechatYes: '同意加微后', reject: '拒绝结束', busy: '不方便' };
+    $('#script-form').innerHTML = Object.keys(labels).map((key) => `<div class="fi"><label>${labels[key]}</label><textarea id="s-${key}" rows="2">${esc(item[key])}</textarea></div>`).join('') + `<button class="btn pr" id="s-save" type="button">保存 ${esc(product)}</button>`;
+    $('#s-save').onclick = async () => {
+      const body = {};
+      ['opening', 'discover', 'pitch', 'price', 'wechatAsk', 'wechatYes', 'reject', 'busy'].forEach((key) => { body[key] = $(`#s-${key}`).value; });
+      await api(`/api/admin/scripts/${encodeURIComponent(product)}`, { method: 'PUT', body });
+      scripts();
+    };
+  };
+  draw(row.product);
+  document.querySelectorAll('#script-tabs button').forEach((btn) => { btn.onclick = () => { document.querySelectorAll('#script-tabs button').forEach((el) => el.classList.remove('on')); btn.classList.add('on'); draw(btn.dataset.prod); }; });
+}
+
+async function calls() {
+  const data = await api('/api/admin/calls');
+  page('通话记录', '演练记录 realCall 为否。等级按客户回答里的需要、不需要、多少钱、加微信、别打了来判定。', `
+    <div class="card"><table><tr><th>时间</th><th>客户</th><th>号码</th><th>产品</th><th>线路</th><th>等级</th><th>真实拨号</th><th></th></tr>
+      ${data.calls.map((row) => `<tr><td class="small">${esc(row.createdAt)}</td><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.provider)}</td><td>${row.grade ? `<span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span>` : '—'}</td><td>${row.realCall ? '是' : '否'}</td><td><button class="btn sm" data-call="${row.id}" type="button">转写</button></td></tr>`).join('') || '<tr><td colspan="8">还没有通话</td></tr>'}
+    </table><div id="transcript" class="mt"></div></div>`);
+  document.querySelectorAll('[data-call]').forEach((btn) => {
+    btn.onclick = async () => {
+      const detail = await api(`/api/admin/calls/${btn.dataset.call}`);
+      $('#transcript').innerHTML = `<h3>${esc(detail.call.grade || '未定级')} · ${esc(detail.call.gradeReason)}</h3>` + (detail.call.transcript || []).map((line) => `<div class="tr-line"><span class="sp ${line.role === 'agent' ? 'ai' : 'cu'}">${line.role === 'agent' ? 'AI' : '客户'}</span><div>${esc(line.text)}</div></div>`).join('');
+    };
+  });
+}
+
+async function leads() {
+  const data = await api('/api/admin/leads');
+  page('线索池', 'A/B 通话自动入库。价格来自线索商品，未配置企业微信时不会发出获客链接。', `
+    <div class="card"><table><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>标价</th><th></th></tr>
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${row.priceYuan ?? '—'}</td><td><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></td></tr>`).join('') || '<tr><td colspan="7">还没有线索</td></tr>'}
+    </table></div>`);
+  const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
+  document.querySelectorAll('[data-stage]').forEach((btn) => {
+    btn.onclick = async () => {
+      const current = data.leads.find((row) => row.id === btn.dataset.stage);
+      const next = order[Math.min(order.indexOf(current.stage) + 1, order.length - 1)];
+      await api(`/api/admin/leads/${btn.dataset.stage}/stage`, { method: 'POST', body: { stage: next } });
+      leads();
+    };
+  });
+}
+
+async function wecom() {
+  const data = await api('/api/admin/wecom');
+  page('自动加企业微信', '通道未配置时队列停在「待配置」。处理队列只有在平台接入里启用并填写发送地址后才会投递。', `
+    <div class="btns"><button class="btn pr" id="wx-go" type="button">处理队列</button></div>
+    <p id="wx-msg" class="small muted"></p>
+    <div class="card"><table><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>状态</th><th>说明</th></tr>
+      ${data.queue.map((row) => `<tr><td>${esc(row.name)}</td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td>${esc(row.grade)}</td><td>${esc(row.status)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="6">队列是空的</td></tr>'}
+    </table></div>`);
+  $('#wx-go').onclick = async () => {
+    const result = await api('/api/admin/wecom/process', { method: 'POST' });
+    $('#wx-msg').textContent = result.message;
+    setTimeout(wecom, 500);
+  };
+}
+
+async function inbox() {
+  const data = await api('/api/admin/threads');
+  const first = data.threads[0];
+  page('微信AI接待', '大模型未配置或未打开调用时，回复来自规则，不产生模型费用。', `
+    <div class="card"><div class="tabs" id="th-tabs">${data.threads.map((thread) => `<button type="button" data-th="${thread.id}">${esc(thread.name)} · ${esc(thread.grade)}</button>`).join('') || '<span class="muted">还没有会话</span>'}</div>
+      <div id="msgs"></div>
+      <div class="flex mt"><input id="say" style="flex:1" placeholder="输入客户的话"><button class="btn pr" id="send" type="button">发送</button></div>
+    </div>`);
+  let current = first && first.id;
+  const draw = async (id) => {
+    current = id;
+    const detail = await api(`/api/admin/threads/${id}`);
+    $('#msgs').innerHTML = detail.thread.messages.map((msg) => `<div class="tr-line"><span class="sp ${msg.role === 'ai' ? 'ai' : 'cu'}">${msg.role === 'ai' ? 'AI' : '客户'}</span><div>${esc(msg.body)}</div></div>`).join('');
+  };
+  if (current) draw(current);
+  document.querySelectorAll('[data-th]').forEach((btn) => { btn.onclick = () => draw(btn.dataset.th); });
+  $('#send').onclick = async () => {
+    if (!current) return;
+    await api(`/api/admin/threads/${current}`, { method: 'POST', body: { text: $('#say').value } });
+    $('#say').value = '';
+    draw(current);
+  };
+}
+
+async function market() {
+  const data = await api('/api/admin/market');
+  page('线索售卖 / 代理', '按条标价和代理分佣存在本机。这里不收款、不打款。', `
+    <div class="grid g2">
+      <div class="card"><h3>线索商品</h3><table><tr><th>名称</th><th>等级</th><th>单价</th><th>规则</th></tr>${data.skus.map((sku) => `<tr><td>${esc(sku.name)}</td><td>${esc(sku.grade)}</td><td>¥${sku.price_yuan}</td><td class="small">${esc(sku.rule)}</td></tr>`).join('')}</table>
+        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="sku-name" value="商城 B 级"></div><div class="fi"><label>等级</label><select id="sku-grade"><option>B</option><option>A</option><option>C</option></select></div><div class="fi"><label>单价（元）</label><input id="sku-price" value="45"></div></div>
+        <button class="btn pr" id="sku-add" type="button">添加商品</button></div>
+      <div class="card"><h3>代理</h3><table><tr><th>名称</th><th>分佣</th><th>状态</th></tr>${data.agents.map((agent) => `<tr><td>${esc(agent.name)}</td><td>${agent.rate_percent}%</td><td>${esc(agent.status)}</td></tr>`).join('')}</table>
+        <div class="grid g2 mt"><div class="fi"><label>名称</label><input id="ag-name" placeholder="渠道名"></div><div class="fi"><label>分佣 %</label><input id="ag-rate" value="15"></div></div>
+        <button class="btn" id="ag-add" type="button">添加代理</button></div>
+    </div>`);
+  $('#sku-add').onclick = async () => { await api('/api/admin/skus', { method: 'POST', body: { name: $('#sku-name').value, grade: $('#sku-grade').value, priceYuan: Number($('#sku-price').value), rule: '后台新增' } }); market(); };
+  $('#ag-add').onclick = async () => { await api('/api/admin/agents', { method: 'POST', body: { name: $('#ag-name').value, ratePercent: Number($('#ag-rate').value) } }); market(); };
+}
+
+async function settings() {
+  const data = await api('/api/admin/integrations');
+  page('平台接入', '密钥加密后存在数据库，页面只显示掩码。留空表示不修改已保存的密钥。测试连接不会拨号，也不会向大模型或短信通道发内容。', `
+    <div class="alert info">这些卡片现在可以空着。线路、号码、识别、合成、模型和企微都等以后再填。本地演练默认开启，用来把产品流程跑通。</div>
+    <div class="cfg-grid">${data.integrations.map((item) => card(item)).join('')}</div>`);
+  document.querySelectorAll('[data-save]').forEach((btn) => { btn.onclick = () => saveCard(btn.dataset.save); });
+  document.querySelectorAll('[data-test]').forEach((btn) => { btn.onclick = () => testCard(btn.dataset.test); });
+}
+
+function card(item) {
+  const fields = item.fieldDefs.map((field) => {
+    if (field.secret) {
+      const secret = item.secrets[field.key] || { set: false, mask: '' };
+      return `<div class="fi"><label>${esc(field.label)}${field.required ? ' *' : ''}</label><input data-secret="${esc(field.key)}" placeholder="${secret.set ? esc(secret.mask) : esc(field.placeholder || '未设置')}" autocomplete="off"></div>`;
+    }
+    return `<div class="fi"><label>${esc(field.label)}${field.required ? ' *' : ''}</label><input data-field="${esc(field.key)}" value="${esc(item.fields[field.key] || '')}" placeholder="${esc(field.placeholder || '')}"></div>`;
+  }).join('');
+  return `<div class="card cfg-card" id="card-${esc(item.id)}"><h3>${esc(item.name)} <span class="tag ${item.status === '连接正常' ? 'ok' : item.status === '失败' ? 'err' : item.status === '已配置' ? 'p' : ''}">${esc(item.status)}</span></h3>
+    <p class="small muted">${esc(item.help)}</p>
+    <label class="small"><input type="checkbox" data-enabled ${item.enabled ? 'checked' : ''}> 启用</label>
+    ${fields}
+    <div class="btns"><button class="btn" type="button" data-save="${esc(item.id)}">保存</button><button class="btn pr" type="button" data-test="${esc(item.id)}">测试连接</button></div>
+    <p class="small" data-msg>${esc(item.testMessage || '')}</p></div>`;
+}
+
+async function saveCard(id) {
+  const root = document.getElementById(`card-${id}`);
+  const fields = {};
+  const secrets = {};
+  root.querySelectorAll('[data-field]').forEach((input) => { fields[input.dataset.field] = input.value; });
+  root.querySelectorAll('[data-secret]').forEach((input) => { if (input.value.trim()) secrets[input.dataset.secret] = input.value.trim(); });
+  await api(`/api/admin/integrations/${id}`, { method: 'PUT', body: { enabled: root.querySelector('[data-enabled]').checked, fields, secrets } });
+  settings();
+}
+
+async function testCard(id) {
+  const result = await api(`/api/admin/integrations/${id}/test`, { method: 'POST' });
+  const msg = document.querySelector(`#card-${id} [data-msg]`);
+  if (msg) msg.textContent = `${result.status}：${result.message}`;
+  settings();
+}
+
+api('/api/admin/me').then(boot).catch(() => showLogin());

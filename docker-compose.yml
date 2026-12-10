@@ -1,0 +1,19 @@
+services:
+  huike:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8787
+      API_TOKEN: ${API_TOKEN:?请设置 API_TOKEN}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请设置 ADMIN_PASSWORD}
+      CONFIG_ENCRYPTION_KEY: ${CONFIG_ENCRYPTION_KEY:?请设置一长串随机 CONFIG_ENCRYPTION_KEY}
+      OUTBOUND_LIVE: "false"
+      DATABASE_PATH: /data/huike.sqlite
+    volumes:
+      - huike-data:/data
+    restart: unless-stopped
+volumes:
+  huike-data:

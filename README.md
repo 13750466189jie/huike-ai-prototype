@@ -4,8 +4,9 @@ AI外呼获客 + 企业微信自动接待 高保真可点击原型（静态站�
 
 在线访问：https://13750466189jie.github.io/huike-ai-prototype/
 
-真实外呼后端在 `server/`（默认不拨号）。说明见 `docs/真实外呼接入说明.md`。
+管理后台在 `server/`（默认不拨号）。登录后在「平台接入」填写线路和密钥。说明见 `docs/部署说明.md` 与 `docs/真实外呼接入说明.md`。
 
 ```bash
-cd server && npm test && npm start
+cd server && npm test
+ADMIN_PASSWORD='自己的密码' npm start
 ```
