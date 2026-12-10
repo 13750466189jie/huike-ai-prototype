@@ -1,0 +1,16 @@
+{
+  "name": "huike-outbound",
+  "private": true,
+  "type": "module",
+  "description": "趣获客真实外呼服务。默认不拨号，凭据只从环境变量读取。",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}

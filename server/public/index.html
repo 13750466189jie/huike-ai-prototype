@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>趣获客 AI · 管理后台</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/admin/app.css">
+<link rel="stylesheet" href="/admin/extra.css">
+</head>
+<body>
+<div id="login"></div>
+<div id="shell" hidden>
+<div class="nav-mask" id="nav-mask"></div>
+<aside class="side">
+  <div class="brand"><div class="logo">趣</div><div><b>趣获客 AI</b><small>管理后台 · 真实数据</small></div></div>
+  <nav id="nav"></nav>
+  <div class="side-foot"><span class="dot" id="live-dot"></span> <span id="live-label">真实拨号关闭</span></div>
+</aside>
+<main>
+  <header class="top">
+    <button class="btn sm nav-btn" id="nav-toggle" type="button">菜单</button>
+    <div class="crumb" id="crumb"></div>
+    <div class="top-r">
+      <div class="me"><div class="avatar" id="avatar">管</div><div><b id="who">管理员</b><small id="role-label">已登录</small></div></div>
+      <button class="btn sm" id="password" type="button">修改密码</button>
+      <button class="btn sm" id="logout" type="button">退出</button>
+    </div>
+  </header>
+  <section id="view"></section>
+</main>
+</div>
+<script src="/admin/admin.js" type="module"></script>
+</body>
+</html>
