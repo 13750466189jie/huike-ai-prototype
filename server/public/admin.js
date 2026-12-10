@@ -269,7 +269,7 @@ async function leads() {
   const canAssign = me.role !== 'agent';
   page('线索池', me.role === 'agent' ? '这里只显示分配给你的线索。号码已脱敏，可以写跟进备注。' : 'A/B 通话自动入库。管理员和运营可以把线索分给坐席。', `
     <div class="card"><table class="fit"><tr><th>客户</th><th>号码</th><th>产品</th><th>等级</th><th>阶段</th><th>坐席</th><th>跟进</th><th></th></tr>
-      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td><input data-note="${row.id}" value="${esc(row.note || '')}" placeholder="备注"> <button class="btn sm" data-save-note="${row.id}" type="button">保存</button></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
+      ${data.leads.map((row) => `<tr><td><b>${esc(row.name)}</b><div class="small muted">${esc(row.company)}</div></td><td>${esc(row.phone)}</td><td>${esc(row.product)}</td><td><span class="tag ${esc(row.grade)}">${esc(row.grade)}级</span></td><td>${esc(row.stage)}</td><td>${esc(row.assigneeName || '未分配')}</td><td class="note-cell"><button class="btn sm note-open" data-open-note="${row.id}" type="button">${row.note ? esc(row.note) : '写备注'}</button><div class="note-editor" hidden><textarea data-note="${row.id}" rows="3">${esc(row.note || '')}</textarea><button class="btn sm" data-save-note="${row.id}" type="button">保存</button></div></td><td>${canAssign ? `<div class="stack"><select data-assign="${row.id}"><option value="">未分配</option>${assignees.users.map((user) => `<option value="${user.id}" ${user.id === row.assigneeId ? 'selected' : ''}>${esc(user.displayName)}</option>`).join('')}</select><button class="btn sm" data-stage="${row.id}" type="button">推进阶段</button></div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">还没有线索</td></tr>'}
     </table></div>`);
   const order = ['新线索', '已加微', '需求确认', '方案报价', '赢单'];
   document.querySelectorAll('[data-stage]').forEach((btn) => {
@@ -284,6 +284,13 @@ async function leads() {
     select.onchange = async () => {
       await api(`/api/admin/leads/${select.dataset.assign}/assign`, { method: 'POST', body: { userId: select.value } });
       leads();
+    };
+  });
+  document.querySelectorAll('[data-open-note]').forEach((btn) => {
+    btn.onclick = () => {
+      const editor = btn.parentElement.querySelector('.note-editor');
+      editor.hidden = !editor.hidden;
+      if (!editor.hidden) editor.querySelector('textarea').focus();
     };
   });
   document.querySelectorAll('[data-save-note]').forEach((btn) => {
@@ -353,7 +360,7 @@ async function accounts() {
 async function audit(pageNo = 1) {
   const data = await api(`/api/admin/audit?page=${pageNo}&pageSize=50`);
   const pages = Math.max(1, Math.ceil((data.total || 0) / (data.pageSize || 50)));
-  page('操作日志', '记录登录成功、登录失败、锁定、导入、任务、导出、拒呼、平台配置和账号变更。日志保留 180 天，且至少保留最近 10000 条。不记录密码。', `
+  page('操作日志', '记录登录成功、登录失败、锁定、导入、任务、导出、拒呼、平台配置和账号变更。一般日志保留 180 天且至少 10000 条。登录失败最多 5000 条，同一 IP 每分钟最多 20 条。不记录密码。', `
     <div class="card"><table><tr><th>时间（北京时间）</th><th>谁</th><th>动作</th><th>说明</th></tr>
       ${(data.logs || []).map((row) => `<tr><td class="small">${esc(beijing(row.createdAt))}</td><td>${esc(row.username)}</td><td>${esc(row.action)}</td><td>${esc(row.detail)}</td></tr>`).join('') || '<tr><td colspan="4">还没有记录</td></tr>'}
     </table>

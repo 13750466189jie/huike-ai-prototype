@@ -26,6 +26,11 @@ body{display:block;overflow-x:hidden}
 #view table.fit th,#view table.fit td{white-space:normal;word-break:break-word;vertical-align:top}
 #view table.fit input,#view table.fit select{width:100%;min-width:0}
 #view table.fit .stack{display:flex;flex-direction:column;gap:4px;align-items:stretch}
+.note-cell{position:relative}
+.note-open{max-width:8em;overflow:hidden;text-overflow:ellipsis}
+.note-editor{position:absolute;z-index:6;right:0;top:calc(100% - 4px);background:#fff;border:1px solid var(--bd);border-radius:8px;padding:8px;box-shadow:0 8px 24px rgba(15,23,42,.12)}
+.note-editor textarea{display:block;width:260px;min-width:260px;min-height:72px}
+#view .card:has(table.fit){overflow:visible}
 @media(max-width:800px){
   .crumb-wide{display:none}
   #shell>.side{display:flex !important;position:fixed;z-index:20;top:0;left:0;bottom:0;width:224px;height:100vh;flex:0 0 224px;transform:translateX(-105%);transition:transform .2s ease}

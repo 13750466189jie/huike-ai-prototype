@@ -53,8 +53,11 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
       if (width === 390) {
         const crumb = await page.locator('.crumb-wide').evaluate((el) => getComputedStyle(el).display);
         assert.equal(crumb, 'none');
-        mkdirSync('/opt/cursor/artifacts', { recursive: true });
-        await page.screenshot({ path: '/opt/cursor/artifacts/layout-390-nav-open.png' });
+        const shotDir = process.env.HUIKE_SCREENSHOT_DIR || tmpdir();
+        mkdirSync(shotDir, { recursive: true });
+        const shot = join(shotDir, 'layout-390-nav-open.png');
+        await page.screenshot({ path: shot });
+        assert.equal(existsSync(shot), true);
       }
       await page.click('#nav a[href="#/calls"]');
       await page.waitForFunction(() => location.hash === '#/calls');
@@ -73,6 +76,11 @@ test('390、760、768 打开菜单后侧栏可见，点菜单切页并收起，�
     await wide.waitForSelector('#view table.fit');
     const fits = await wide.locator('#view .card').first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
     assert.equal(fits, true);
+    await wide.click('[data-open-note]');
+    const note = await wide.locator('.note-editor textarea').boundingBox();
+    assert.ok(note.width >= 240);
+    const scroll = await wide.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(scroll <= 1280 + 2);
     await wide.close();
   } finally {
     await browser.close();

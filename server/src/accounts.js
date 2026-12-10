@@ -44,6 +44,15 @@ export function assertAny(user, perms) {
 
 const AUDIT_KEEP_DAYS = 180;
 const AUDIT_KEEP_MIN = 10000;
+const LOGIN_FAIL_KEEP = 5000;
+const USERNAME_RE = /^[A-Za-z0-9_\u4e00-\u9fa5]{2,32}$/;
+
+/** 登录失败日志里的用户名。过长或像密码时只留前两位。 */
+export function loginAuditName(name) {
+  const text = String(name ?? '');
+  if (text.length > 64 || !USERNAME_RE.test(text)) return `${text.slice(0, 2)}***`;
+  return text;
+}
 
 export function audit(db, user, action, detail) {
   db.exec(`CREATE TABLE IF NOT EXISTS audit_logs (
@@ -66,14 +75,35 @@ export function audit(db, user, action, detail) {
 }
 
 function pruneAudit(db) {
+  pruneLoginFailures(db);
   const total = db.prepare('SELECT COUNT(*) AS n FROM audit_logs').get().n;
   if (total <= AUDIT_KEEP_MIN) return;
   const cutoff = new Date(Date.now() - AUDIT_KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const old = db.prepare('SELECT COUNT(*) AS n FROM audit_logs WHERE created_at < ?').get(cutoff).n;
   const deletable = Math.min(old, total - AUDIT_KEEP_MIN);
   if (deletable > 0) {
-    db.prepare(`DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE created_at < ? ORDER BY created_at ASC LIMIT ?)`).run(cutoff, deletable);
+    db.prepare(`DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?)`).run(cutoff, deletable);
   }
+}
+
+function pruneLoginFailures(db) {
+  const extra = db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录失败'`).get().n - LOGIN_FAIL_KEEP;
+  if (extra <= 0) return;
+  db.prepare(`DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE action = '登录失败' ORDER BY created_at ASC, id ASC LIMIT ?)`).run(extra);
+}
+
+export function loginFailureRateLimited(db, ip) {
+  db.exec(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
+  const since = new Date(Date.now() - 60 * 1000).toISOString();
+  const n = db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录失败' AND detail = ? AND created_at >= ?`).get(`IP ${ip || 'unknown'}`, since).n;
+  return n >= 20;
 }
 
 export function listAudit(db, page = 1, pageSize = 50) {

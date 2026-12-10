@@ -4,7 +4,7 @@ import { nationalMobile, maskPhone, toE164 } from './phone.js';
 import { phoneHmac, sealPhone, openPhone, isPlainPhone, keyFingerprint } from './phoneVault.js';
 import { databaseFile, tightenDbPermissions } from './db.js';
 import { encryptJson, decryptJson, verifyPassword, hashPassword, passwordIsStrong } from './secrets.js';
-import { audit } from './accounts.js';
+import { audit, loginAuditName, loginFailureRateLimited } from './accounts.js';
 import { INTEGRATIONS, integrationById, publicIntegration } from './integrations.js';
 import { runMediaConversation, createMockSession, createScriptAsr, createMockTts } from './pipeline.js';
 import { buildListInstancesRequest, buildCreateCampaignParams, signRpc } from './providers/aliyun.js';
@@ -46,8 +46,9 @@ export function recordLoginFailure(db, ip, username, action = '登录失败') {
   db.prepare(`INSERT INTO login_lockouts (lock_key, fails_json, locked_until) VALUES (?, ?, ?)
     ON CONFLICT(lock_key) DO UPDATE SET fails_json = excluded.fails_json, locked_until = excluded.locked_until`).run(key, JSON.stringify(fails), lockedUntil);
   const where = `IP ${ip || 'unknown'}`;
-  audit(db, { username: String(username || '') }, action, where);
-  if (lockedUntil > now) audit(db, { username: String(username || '') }, '锁定', where);
+  const shown = loginAuditName(username);
+  if (action !== '登录失败' || !loginFailureRateLimited(db, ip)) audit(db, { username: shown }, action, where);
+  if (lockedUntil > now) audit(db, { username: shown }, '锁定', where);
   return lockedUntil > now;
 }
 

@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { createApp } from '../src/app.js';
 import { openDatabase, ensureAdmin, ensureSeeds } from '../src/db.js';
 import { deriveKey, hashPassword, verifyPassword } from '../src/secrets.js';
-import { changeOwnPassword, login, importContacts, prepareDatabase } from '../src/adminService.js';
-import { createUser, updateUser, listAudit, audit } from '../src/accounts.js';
+import { changeOwnPassword, login, importContacts, prepareDatabase, recordLoginFailure } from '../src/adminService.js';
+import { createUser, updateUser, listAudit, audit, loginAuditName } from '../src/accounts.js';
 
 const csrf = { 'Content-Type': 'application/json', 'X-Huike-Request': '1' };
 const consent = { granted: true, source: '表单留资', evidence: '表单勾选同意电话联系', grantedAt: '2026-12-01T02:00:00.000Z' };
@@ -203,7 +203,7 @@ test('同库同密钥升级不改已有密码和号码密文', () => {
 test('日志分页，超过一万条才删除 180 天前的记录', () => {
   const db = openDatabase(file());
   ensureAdmin(db, 'admin', 'test-pass-123');
-  const insert = db.prepare(`INSERT INTO audit_logs (id, user_id, username, action, detail, created_at) VALUES (?, NULL, 'admin', '登录失败', 'IP 10.0.0.1', ?)`);
+  const insert = db.prepare(`INSERT INTO audit_logs (id, user_id, username, action, detail, created_at) VALUES (?, NULL, 'admin', '导入名单', '写入', ?)`);
   const old = '2020-01-01T00:00:00.000Z';
   for (let i = 0; i < 10001; i += 1) insert.run(`old-${i}`, old);
   audit(db, { username: 'admin' }, '登录', '登录成功');
@@ -214,4 +214,32 @@ test('日志分页，超过一万条才删除 180 天前的记录', () => {
   assert.equal(page.logs.length, 2);
   assert.equal(page.total, 10000);
   assert.equal(page.page, 1);
+});
+
+test('登录失败最多 5000 条，同一 IP 每分钟最多 20 条', () => {
+  const db = openDatabase(file());
+  ensureAdmin(db, 'admin', 'test-pass-123');
+  const insert = db.prepare(`INSERT INTO audit_logs (id, user_id, username, action, detail, created_at) VALUES (?, NULL, 'admin', '登录失败', 'IP 9.9.9.9', ?)`);
+  for (let i = 0; i < 5000; i += 1) insert.run(`fail-${String(i).padStart(5, '0')}`, '2020-01-01T00:00:00.000Z');
+  recordLoginFailure(db, '9.9.9.9', 'admin');
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录失败'`).get().n, 5000);
+  assert.equal(db.prepare(`SELECT id FROM audit_logs WHERE id = 'fail-00000'`).get(), undefined);
+  assert.ok(db.prepare(`SELECT id FROM audit_logs WHERE detail = 'IP 9.9.9.9' AND created_at > '2020-01-02'`).get());
+  for (let i = 0; i < 25; i += 1) recordLoginFailure(db, '8.8.8.8', 'admin');
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE action = '登录失败' AND detail = 'IP 8.8.8.8'`).get().n, 20);
+});
+
+test('登录失败里过长或像密码的用户名只留前两位', () => {
+  assert.equal(loginAuditName('admin'), 'admin');
+  assert.equal(loginAuditName('张三'), '张三');
+  assert.equal(loginAuditName('x'.repeat(70)), 'xx***');
+  assert.equal(loginAuditName('Secret-Pass-99'), 'Se***');
+  const db = openDatabase(file());
+  ensureAdmin(db, 'admin', 'test-pass-123');
+  recordLoginFailure(db, '1.1.1.1', 'admin');
+  recordLoginFailure(db, '1.1.1.2', 'x'.repeat(70));
+  recordLoginFailure(db, '1.1.1.3', 'Secret-Pass-99');
+  const names = db.prepare(`SELECT username, detail FROM audit_logs WHERE action = '登录失败' ORDER BY detail`).all();
+  assert.deepEqual(names.map((row) => row.username), ['admin', 'xx***', 'Se***']);
+  assert.equal(names.some((row) => /Secret-Pass|xxxxx/.test(`${row.username} ${row.detail}`)), false);
 });
